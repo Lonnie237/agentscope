@@ -2077,6 +2077,38 @@ class RedisStorage(StorageBase):
         record.updated_at = datetime.now()
         await self._set_with_ttl(key, record.model_dump_json())
 
+    async def set_session_current_agent_id(
+        self,
+        user_id: str,
+        session_id: str,
+        current_agent_id: str | None,
+    ) -> None:
+        """Set or clear the execution-employee override on a session.
+
+        Idempotent: a no-op if the session does not exist or already
+        holds the given value.
+
+        Args:
+            user_id (`str`): The owner user id.
+            session_id (`str`): The session to update.
+            current_agent_id (`str | None`): The new value; ``None``
+                restores the owning agent.
+        """
+        key = self._key(
+            self.key_config.session,
+            user_id=user_id,
+            session_id=session_id,
+        )
+        raw = await self._client.get(key)
+        if not raw:
+            return
+        record = SessionRecord.model_validate_json(raw)
+        if record.current_agent_id == current_agent_id:
+            return
+        record.current_agent_id = current_agent_id
+        record.updated_at = datetime.now()
+        await self._set_with_ttl(key, record.model_dump_json())
+
     async def delete_team(self, user_id: str, team_id: str) -> bool:
         """Delete a team record and cascade-clean its members by role.
 

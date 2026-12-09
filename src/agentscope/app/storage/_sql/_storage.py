@@ -1292,6 +1292,27 @@ class AsyncSQLAlchemyStorage(StorageBase):
             )
             await sess.commit()
 
+    async def set_session_current_agent_id(
+        self,
+        user_id: str,
+        session_id: str,
+        current_agent_id: str | None,
+    ) -> None:
+        """Read-modify-write on the payload; no-op if absent."""
+        async with self._session() as sess:
+            row = await sess.get(SessionRow, session_id)
+            if row is None or row.user_id != user_id:
+                return
+            record = _to_record(row, SessionRecord)
+            if record.current_agent_id == current_agent_id:
+                return
+            record.current_agent_id = current_agent_id
+            record.updated_at = _utcnow()
+            new_row = _from_record(SessionRow, record)
+            row.payload = new_row.payload
+            row.updated_at = new_row.updated_at
+            await sess.commit()
+
     async def update_session_state(
         self,
         user_id: str,

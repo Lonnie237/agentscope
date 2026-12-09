@@ -436,6 +436,32 @@ class StorageBase(ABC):
         """
 
     @abstractmethod
+    async def set_session_current_agent_id(
+        self,
+        user_id: str,
+        session_id: str,
+        current_agent_id: str | None,
+    ) -> None:
+        """Set or clear the session's execution-employee override.
+
+        Bypasses :meth:`upsert_session` because that method does not
+        write ``current_agent_id``. Used by ``PATCH /sessions/{id}`` to
+        re-bind which agent runs subsequent turns; ownership
+        (``agent_id``) and message history are never rewritten.
+        Idempotent: a no-op if the session does not exist or already
+        holds the given value.
+
+        Args:
+            user_id (`str`):
+                The owner user id.
+            session_id (`str`):
+                The session to update.
+            current_agent_id (`str | None`):
+                The agent that runs subsequent turns; ``None``
+                restores the owning agent.
+        """
+
+    @abstractmethod
     async def update_session_state(
         self,
         user_id: str,
