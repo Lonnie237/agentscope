@@ -393,6 +393,14 @@ class SessionRecord(_RecordBase):
     one team. ``None`` means the session is not part of any team.
     """
 
+    current_agent_id: str | None = None
+    """Execution override: the agent that runs subsequent turns.
+
+    ``None`` means the session runs as its owning :attr:`agent_id`. Set
+    via ``PATCH /sessions/{id}`` — ownership and message history are
+    never rewritten, only who executes the next turn.
+    """
+
     config: SessionConfig
     """Session configuration (workspace, name, model)."""
 

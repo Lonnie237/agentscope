@@ -205,6 +205,8 @@ class SessionListTest(IsolatedAsyncioTestCase):
             dict(row),
             {
                 "payload": {
+                    # [ext] B2 execution override ships in the payload.
+                    "current_agent_id": None,
                     "origin": {"type": "user"},
                     "config": self.records[3].config.model_dump(mode="json"),
                     "state": expected,

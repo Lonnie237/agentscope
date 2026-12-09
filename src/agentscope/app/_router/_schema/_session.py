@@ -131,6 +131,15 @@ class UpdateSessionRequest(BaseModel):
         default=None,
         description="New display name.",
     )
+    current_agent_id: str | None = Field(
+        default=None,
+        description=(
+            "Execution employee: the agent that runs subsequent turns "
+            "of this session, while ownership and history stay with "
+            "``agent_id``. Pass null to restore the owning agent; "
+            "omit to leave unchanged."
+        ),
+    )
     chat_model_config: ChatModelConfig | None = Field(
         default=None,
         description="New model configuration. "
