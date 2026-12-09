@@ -719,6 +719,14 @@ async def _patch_session_config(
 
     await _validate_session_config(body, user_id, access, storage)
 
+    # [ext] Execution-employee rebind. Detected via ``model_fields_set``
+    # so an explicit ``null`` (restore the owning agent) stays
+    # distinguishable from "omit" (leave unchanged). Validated before any
+    # write so an invisible agent fails the whole PATCH.
+    rebind_executor = "current_agent_id" in body.model_fields_set
+    if rebind_executor and body.current_agent_id is not None:
+        await access.resolve_agent(user_id, body.current_agent_id)
+
     # ``None`` leaves the stored state untouched (see
     # ``StorageBase.upsert_session``). ``permission_mode`` is the only
     # request field living inside ``state``; every other field is a
@@ -743,7 +751,7 @@ async def _patch_session_config(
     # ``fallback_chat_model_config``.
     config_updates = body.model_dump(
         exclude_unset=True,
-        exclude={"permission_mode"},
+        exclude={"permission_mode", "current_agent_id"},
     )
     current_voice = existing.config.pipeline_voice_config
     if body.pipeline_voice_config is not None and current_voice is not None:
@@ -770,13 +778,22 @@ async def _patch_session_config(
             detail=exc.errors(),
         ) from exc
 
-    return await storage.upsert_session(
+    updated = await storage.upsert_session(
         user_id=user_id,
         agent_id=agent_id,
         config=updated_config,
         state=updated_state,
         session_id=session_id,
     )
+    # [ext] Written after the config merge so the response reflects it.
+    if rebind_executor:
+        await storage.set_session_current_agent_id(
+            user_id,
+            session_id,
+            body.current_agent_id,
+        )
+        updated.current_agent_id = body.current_agent_id
+    return updated
 
 
 # ----------------------------------------------------------------------
