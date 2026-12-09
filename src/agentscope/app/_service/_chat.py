@@ -1304,22 +1304,11 @@ class ChatService:
                 # Reject missing records up front with a clear error so the
                 # downstream assembly code can rely on non-None values.
                 #
-                # ``resolve_agent`` covers own agents (including team workers,
-                # which the owner runs directly) and cross-owner shared agents
-                # (viewer runs a shared user-source agent). It raises 404 when
-                # the agent is not visible to the caller.
+                # [ext] The session is loaded first so its execution
+                # override (``current_agent_id``) can pick the agent that
+                # runs this turn; ``agent_id`` remains the owner used for
+                # auth and persistence keys.
                 # -------------------------------------------------------------
-                try:
-                    agent_record = await self.resolve_agent(
-                        user_id,
-                        agent_id,
-                    )
-                except HTTPException as exc:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"Agent {agent_id!r} not found.",
-                    ) from exc
-                worker_name = agent_record.data.name
                 session_record = await self._storage.get_session(
                     user_id,
                     agent_id,
@@ -1333,6 +1322,24 @@ class ChatService:
                             f"agent {agent_id!r}."
                         ),
                     )
+                executor_agent_id = (
+                    session_record.current_agent_id or agent_id
+                )
+                # ``resolve_agent`` covers own agents (including team workers,
+                # which the owner runs directly) and cross-owner shared agents
+                # (viewer runs a shared user-source agent). It raises 404 when
+                # the agent is not visible to the caller.
+                try:
+                    agent_record = await self.resolve_agent(
+                        user_id,
+                        executor_agent_id,
+                    )
+                except HTTPException as exc:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Agent {executor_agent_id!r} not found.",
+                    ) from exc
+                worker_name = agent_record.data.name
                 if isinstance(input_msg, UserInterruptEvent) and (
                     input_msg.reply_id != session_record.state.reply_id
                     or not session_record.state.has_awaiting_tool_calls(
