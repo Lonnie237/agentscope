@@ -597,6 +597,15 @@ async def chat(
             request.agent_id,
             request.session_id,
         )
+        if (
+            isinstance(session, SessionRecord)
+            and request.mode != "pipeline_voice"
+            and session.config.chat_model_config is None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="chat_model_not_configured",
+            )
         try:
             chat_config = None
             tts_config = None

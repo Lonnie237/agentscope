@@ -33,26 +33,34 @@ from ..rag import ChunkerBase, ParserBase
 
 
 async def get_current_user_id(
-    x_user_id: str = Header(
-        description="Caller's user ID. "
-        "Temporary header-based identity; will be replaced by JWT auth.",
+    authorization: str | None = Header(
+        default=None,
+        description="Bearer access token issued by /auth/login (preferred).",
+    ),
+    x_user_id: str | None = Header(
+        default=None,
+        description="Caller's user ID (legacy/dev header; fallback only).",
     ),
 ) -> str:
-    """Return the caller's user ID from the ``X-User-ID`` request header.
+    """Return the caller's user ID from Bearer token or legacy X-User-ID.
 
-    Args:
-        x_user_id (`str`): Value of the ``X-User-ID`` header.
-
-    Returns:
-        `str`: The authenticated user ID.
-
-    Raises:
-        `HTTPException`: 401 if the header is missing or empty.
+    ``Authorization: Bearer <token>`` is the primary auth mechanism (slice A);
+    ``X-User-ID`` remains as a dev/test fallback for existing callers.
     """
+    if authorization and authorization.lower().startswith("bearer "):
+        from ._extensions._auth_core import verify_token
+
+        payload = verify_token(authorization[7:].strip())
+        if payload is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="invalid_or_expired_token",
+            )
+        return str(payload["sub"])
     if not x_user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="X-User-ID header is required.",
+            detail="Authorization Bearer token or X-User-ID header is required.",
         )
     return x_user_id
 

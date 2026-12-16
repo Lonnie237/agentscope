@@ -9,7 +9,7 @@ from typing import Type, TYPE_CHECKING, Any
 from pydantic import TypeAdapter
 
 from ._lifespan import lifespan
-from ._extensions import ext_session_router
+from ._extensions import ext_auth_router, ext_session_router
 from .access import DenyAllResourceAccessPolicy, ResourceAccessPolicyBase
 from .hub import HubBase, HubError, MCPHubBase, SkillHubBase
 from ._service._session import SessionBusyError
@@ -491,6 +491,7 @@ def create_app(
     # [ext] Fork-local routers — registered apart from the built-in set
     # so upstream rebases only ever touch this single line.
     app.include_router(ext_session_router)
+    app.include_router(ext_auth_router)
 
     @app.exception_handler(SessionBusyError)
     async def _on_session_busy(

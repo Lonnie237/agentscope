@@ -277,7 +277,10 @@ async def _validate_session_config(
     summary="List sessions for an agent",
 )
 async def list_sessions(
-    agent_id: str = Query(description="Filter sessions by agent ID."),
+    agent_id: str | None = Query(
+        default=None,
+        description="Filter sessions by agent ID; omit for all agents (B9).",
+    ),
     user_id: str = Depends(get_current_user_id),
     storage: StorageBase = Depends(get_storage),
     access: ResourceAccessService = Depends(get_resource_access_service),
@@ -324,17 +327,38 @@ async def list_sessions(
     Raises:
         `HTTPException`: 404 if the agent is not visible to the caller.
     """
-    # Verify visibility (own or shared) — raises 404 otherwise. Sessions
-    # themselves are always looked up under ``user_id``, so a viewer
-    # only ever sees their own runs of a shared agent.
-    await access.resolve_agent(user_id, agent_id)
+    # B9: agent_id omitted → list the caller's sessions across all owned
+    # agents (global workbench sessions, not partitioned by employee).
+    if agent_id is None:
+        agent_records = await storage.list_agents(user_id)
+        merged = []
+        for record in agent_records:
+            items, _count = await storage.list_sessions_page(
+                user_id,
+                record.id,
+                limit=None,
+                offset=0,
+            )
+            merged.extend(items)
+        merged.sort(
+            key=lambda item: (item.session.created_at, item.session.id),
+            reverse=True,
+        )
+        total = len(merged)
+        end = None if limit is None else offset + limit
+        sessions = merged[offset:end]
+    else:
+        # Verify visibility (own or shared) — raises 404 otherwise. Sessions
+        # themselves are always looked up under ``user_id``, so a viewer
+        # only ever sees their own runs of a shared agent.
+        await access.resolve_agent(user_id, agent_id)
 
-    sessions, total = await storage.list_sessions_page(
-        user_id,
-        agent_id,
-        limit=limit,
-        offset=offset,
-    )
+        sessions, total = await storage.list_sessions_page(
+            user_id,
+            agent_id,
+            limit=limit,
+            offset=offset,
+        )
     views: list[SessionView] = []
     for item in sessions:
         session = item.session
