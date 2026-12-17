@@ -48,7 +48,7 @@ async def get_current_user_id(
     ``X-User-ID`` remains as a dev/test fallback for existing callers.
     """
     if authorization and authorization.lower().startswith("bearer "):
-        from ._extensions._auth_core import verify_token
+        from agentscope_workbench.security import verify_token
 
         payload = verify_token(authorization[7:].strip())
         if payload is None:

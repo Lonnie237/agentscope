@@ -1,12 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Stable Workbench API v1 router (scaffold)."""
+"""Stable Workbench API v1 router."""
 from fastapi import APIRouter
 
 from ..adapters.agentscope import upstream_version
+from ..adapters.agentscope_routes import include_upstream_routes
 from ..config import API_PREFIX, API_VERSION, SERVICE_NAME
 from ..contracts import WorkbenchHealthResponse, WorkbenchMetaResponse
+from .admin_router import api_catalog_router
+from .auth import auth_router
 
 workbench_router = APIRouter(prefix=API_PREFIX, tags=["workbench"])
+workbench_router.include_router(auth_router)
+workbench_router.include_router(api_catalog_router)
+include_upstream_routes(workbench_router)
 
 
 @workbench_router.get(

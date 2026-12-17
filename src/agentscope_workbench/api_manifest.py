@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """Static Workbench API service catalog.
 
-This is the first draft of the API management manifest; HTTP endpoints for
-the admin catalog page will read from this list in a later phase.
+This is the source of truth for the read-only admin API catalog endpoint.
 """
+from .adapters.agentscope import upstream_version
+from .config import API_VERSION
 
 API_SERVICES: tuple[dict, ...] = (
     {
@@ -12,7 +13,7 @@ API_SERVICES: tuple[dict, ...] = (
         "ownership": "owned",
         "provider": "workbench",
         "contract_version": "v1",
-        "status": "scaffold",
+        "status": "phase-1",
         "endpoints": ["/wb/v1/health", "/wb/v1/meta"],
     },
     {
@@ -21,8 +22,17 @@ API_SERVICES: tuple[dict, ...] = (
         "ownership": "adapter",
         "provider": "agentscope",
         "contract_version": "v1",
-        "status": "fallback",
-        "endpoints": [],
+        "status": "phase-1",
+        "endpoints": [
+            "/wb/v1/auth/*",
+            "/wb/v1/me",
+            "/wb/v1/me/preferences",
+            "/wb/v1/agent/*",
+            "/wb/v1/sessions/*",
+            "/wb/v1/chat/*",
+            "/wb/v1/credential/*",
+            "/wb/v1/model/*",
+        ],
     },
     {
         "id": "external-services",
@@ -31,6 +41,15 @@ API_SERVICES: tuple[dict, ...] = (
         "provider": "config",
         "contract_version": "v1",
         "status": "disabled",
-        "endpoints": [],
+        "endpoints": ["/wb/v1/auth/oidc/*"],
     },
 )
+
+
+def get_api_catalog() -> dict:
+    """Return the catalog payload with current upstream baseline."""
+    return {
+        "api_version": API_VERSION,
+        "upstream_version": upstream_version(),
+        "services": [dict(item) for item in API_SERVICES],
+    }

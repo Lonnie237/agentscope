@@ -41,6 +41,6 @@ if __name__ == "__main__":
     uvicorn.run(
         app,
         host=os.getenv("WORKBENCH_HOST", "127.0.0.1"),
-        port=int(os.getenv("WORKBENCH_PORT", "8010")),
+        port=int(os.getenv("WORKBENCH_PORT", "32500")),
         log_level=os.getenv("WORKBENCH_LOG_LEVEL", "info"),
     )

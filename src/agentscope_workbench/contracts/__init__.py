@@ -31,3 +31,24 @@ class ApiServiceSummary(BaseModel):
     contract_version: str
     status: str
     endpoints: list[str]
+
+
+class ApiCatalogResponse(BaseModel):
+    """Admin read-only API catalog payload."""
+
+    api_version: str
+    upstream_version: str
+    services: list[ApiServiceSummary]
+
+
+class LoginRequest(BaseModel):
+    """Developer login payload."""
+
+    userId: str | None = Field(default=None, description="User id (login username).")
+    username: str | None = Field(default=None, description="Alias for userId.")
+
+
+class PreferencesPatch(BaseModel):
+    """UI preference update."""
+
+    uiMode: str = Field(description="normal | professional")

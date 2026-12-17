@@ -24,8 +24,8 @@ from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
 
 REPLY_TEXT = "你好，我是真实后端模型，这是流式回复。"
-LLM_PORT = 8020
-API_PORT = 8010
+LLM_PORT = int(os.getenv("SLICE_A_LLM_PORT", "32501"))
+API_PORT = int(os.getenv("SLICE_A_API_PORT", "32500"))
 
 
 class FakeLLMHandler(BaseHTTPRequestHandler):
