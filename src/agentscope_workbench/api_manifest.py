@@ -35,6 +35,15 @@ API_SERVICES: tuple[dict, ...] = (
         ],
     },
     {
+        "id": "workbench-memory",
+        "name": "Workbench 记忆（自有域）",
+        "ownership": "owned",
+        "provider": "workbench",
+        "contract_version": "v1",
+        "status": "phase-3",
+        "endpoints": ["/wb/v1/memory", "/wb/v1/memory/{entry_id}"],
+    },
+    {
         "id": "external-services",
         "name": "OIDC / MCP / 渠道 / 语音",
         "ownership": "external",

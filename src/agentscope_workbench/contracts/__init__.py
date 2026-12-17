@@ -52,3 +52,41 @@ class PreferencesPatch(BaseModel):
     """UI preference update."""
 
     uiMode: str = Field(description="normal | professional")
+
+
+class MemoryEntryResponse(BaseModel):
+    """One user/agent layered memory entry."""
+
+    id: str
+    scope: str
+    agent_id: str | None = None
+    content: str
+    source: str
+    source_session_id: str | None = None
+    source_message_id: str | None = None
+    status: str
+    created_at: str
+    updated_at: str
+
+
+class MemoryListResponse(BaseModel):
+    """Memory list payload."""
+
+    items: list[MemoryEntryResponse]
+
+
+class CreateMemoryRequest(BaseModel):
+    """Create memory input."""
+
+    scope: str
+    agent_id: str | None = None
+    content: str
+    source_session_id: str | None = None
+    source_message_id: str | None = None
+
+
+class UpdateMemoryRequest(BaseModel):
+    """Patch memory input."""
+
+    content: str | None = None
+    status: str | None = None
