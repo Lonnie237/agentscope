@@ -10,11 +10,13 @@ from .admin_router import api_catalog_router
 from .auth import auth_router
 from .files import files_router
 from .memory import memory_router
+from .messages import messages_router
 
 workbench_router = APIRouter(prefix=API_PREFIX, tags=["workbench"])
 workbench_router.include_router(auth_router)
 workbench_router.include_router(memory_router)
 workbench_router.include_router(files_router)
+workbench_router.include_router(messages_router)
 workbench_router.include_router(api_catalog_router)
 include_upstream_routes(workbench_router)
 

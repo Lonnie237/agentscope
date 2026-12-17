@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Response contracts for the Workbench API v1."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -122,3 +124,15 @@ class FileListResponse(BaseModel):
     """Workbench file list payload."""
 
     items: list[FileRecordResponse]
+
+
+class FeedbackRequest(BaseModel):
+    """Message feedback payload."""
+
+    value: str | None = None
+
+
+class FeedbackResponse(BaseModel):
+    """Message feedback result."""
+
+    value: Literal["up", "down"] | None = None

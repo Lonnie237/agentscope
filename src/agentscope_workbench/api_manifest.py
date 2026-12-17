@@ -57,6 +57,17 @@ API_SERVICES: tuple[dict, ...] = (
         ],
     },
     {
+        "id": "workbench-messages",
+        "name": "Workbench 消息操作（自有域）",
+        "ownership": "owned",
+        "provider": "workbench",
+        "contract_version": "v1",
+        "status": "phase-5",
+        "endpoints": [
+            "/wb/v1/sessions/{session_id}/messages/{message_id}/feedback",
+        ],
+    },
+    {
         "id": "external-services",
         "name": "OIDC / MCP / 渠道 / 语音",
         "ownership": "external",
