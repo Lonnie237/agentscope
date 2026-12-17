@@ -1,0 +1,115 @@
+# -*- coding: utf-8 -*-
+"""Workbench-owned file/artifact storage service."""
+import base64
+import binascii
+import hashlib
+from datetime import datetime, timezone
+from pathlib import PurePath
+from typing import Any
+from uuid import uuid4
+
+from ..config import WorkbenchPaths, get_workbench_paths
+from ..repositories.files import FileRepository, LocalFileStore
+
+MAX_FILE_BYTES = 10 * 1024 * 1024
+
+
+class FileValidationError(ValueError):
+    """Raised when upload input is invalid."""
+
+
+class FileTooLargeError(ValueError):
+    """Raised when upload exceeds the size limit."""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def sanitize_filename(filename: str) -> str:
+    """Strip directory components and control characters from a filename."""
+    name = PurePath(filename.replace("\\", "/")).name.strip()
+    name = "".join(ch for ch in name if ch >= " " and ch != "\x7f")
+    return name[:255] or "unnamed"
+
+
+def decode_content(content_base64: str) -> bytes:
+    try:
+        return base64.b64decode(content_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise FileValidationError("invalid_file_content") from exc
+
+
+class FileService:
+    """Application service for storing and reading workbench files."""
+
+    def __init__(
+        self,
+        storage: Any,
+        paths: WorkbenchPaths | None = None,
+    ) -> None:
+        self._paths = (paths or get_workbench_paths()).ensure()
+        self._store = LocalFileStore(self._paths.files)
+        self._repo = FileRepository(storage)
+
+    async def upload(
+        self,
+        org_id: str,
+        user_id: str,
+        filename: str,
+        content_base64: str,
+        mime_type: str | None = None,
+    ) -> dict[str, Any]:
+        safe_name = sanitize_filename(filename)
+        data = decode_content(content_base64)
+        if len(data) > MAX_FILE_BYTES:
+            raise FileTooLargeError("file_too_large")
+        file_id = f"file-{uuid4().hex[:16]}"
+        object_key = f"orgs/{org_id}/users/{user_id}/files/{file_id}"
+        await self._write_blob(object_key, data)
+        now = _now()
+        record = {
+            "id": file_id,
+            "org_id": org_id,
+            "owner_id": user_id,
+            "scope": "personal",
+            "visibility": "private",
+            "storage_provider": "local",
+            "object_key": object_key,
+            "filename": safe_name,
+            "mime_type": mime_type or "application/octet-stream",
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "status": "active",
+            "created_at": now,
+            "updated_at": now,
+        }
+        await self._repo.save(org_id, user_id, record)
+        return record
+
+    async def _write_blob(self, object_key: str, data: bytes) -> None:
+        self._store.write(object_key, data)
+
+    async def list(self, org_id: str, user_id: str) -> list[dict[str, Any]]:
+        return await self._repo.list(org_id, user_id)
+
+    async def get(self, org_id: str, user_id: str, file_id: str) -> dict[str, Any] | None:
+        record = await self._repo.get(org_id, user_id, file_id)
+        if record is None or record.get("status") == "deleted":
+            return None
+        return record
+
+    async def read(self, org_id: str, user_id: str, file_id: str) -> tuple[dict[str, Any], bytes] | None:
+        record = await self.get(org_id, user_id, file_id)
+        if record is None:
+            return None
+        return record, self._store.read(record["object_key"])
+
+    async def delete(self, org_id: str, user_id: str, file_id: str) -> bool:
+        record = await self._repo.get(org_id, user_id, file_id)
+        if record is None or record.get("status") == "deleted":
+            return False
+        record["status"] = "deleted"
+        record["updated_at"] = _now()
+        await self._repo.save(org_id, user_id, record)
+        return True

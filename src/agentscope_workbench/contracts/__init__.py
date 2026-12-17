@@ -90,3 +90,35 @@ class UpdateMemoryRequest(BaseModel):
 
     content: str | None = None
     status: str | None = None
+
+
+class CreateFileRequest(BaseModel):
+    """Base64 upload input for workbench file store."""
+
+    filename: str
+    content_base64: str
+    mime_type: str | None = None
+
+
+class FileRecordResponse(BaseModel):
+    """Metadata for a workbench-owned stored file."""
+
+    id: str
+    org_id: str
+    owner_id: str
+    scope: str = "personal"
+    visibility: str = "private"
+    storage_provider: str = "local"
+    filename: str
+    mime_type: str
+    size: int
+    sha256: str
+    status: str = "active"
+    created_at: str
+    updated_at: str
+
+
+class FileListResponse(BaseModel):
+    """Workbench file list payload."""
+
+    items: list[FileRecordResponse]
