@@ -50,3 +50,21 @@ def get_workbench_paths(data_dir: str | os.PathLike[str] | None = None) -> Workb
     configured = data_dir or os.getenv("WORKBENCH_DATA_DIR")
     root = Path(configured).expanduser() if configured else _DEFAULT_DATA_DIR
     return WorkbenchPaths(root=root.resolve())
+
+
+def get_database_url(data_dir: str | os.PathLike[str] | None = None) -> str:
+    """Resolve the Workbench SQL database URL.
+
+    ``WORKBENCH_DATABASE_URL`` wins; otherwise a local SQLite database lives
+    under the workbench data root (``var/workbench/workbench.db`` by default).
+    """
+    configured = os.getenv("WORKBENCH_DATABASE_URL", "").strip()
+    if configured:
+        return configured
+    paths = get_workbench_paths(data_dir).ensure()
+    return f"sqlite+aiosqlite:///{paths.root.as_posix()}/workbench.db"
+
+
+def get_cache_url() -> str:
+    """Resolve the cache/lock backend URL (not a system of record)."""
+    return os.getenv("WORKBENCH_CACHE_URL", "redis://localhost:6379/0")

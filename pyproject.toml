@@ -252,6 +252,12 @@ include-package-data = true
     "_alembic/env.py",
     "_alembic/versions/*.py",
 ]
+"agentscope_workbench.db" = [
+    "alembic.ini",
+    "script.py.mako",
+    "env.py",
+    "versions/*.py",
+]
 
 [build-system]
 requires = ["setuptools>=45", "wheel"]
