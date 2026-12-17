@@ -136,3 +136,16 @@ class FeedbackResponse(BaseModel):
     """Message feedback result."""
 
     value: Literal["up", "down"] | None = None
+
+
+class EditResendRequest(BaseModel):
+    """Edit-resend payload."""
+
+    text: str
+
+
+class MessageOpResponse(BaseModel):
+    """Response for regenerate / edit-resend."""
+
+    ok: bool
+    reply_id: str

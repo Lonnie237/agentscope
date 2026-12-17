@@ -250,6 +250,40 @@ def main() -> None:
             time.sleep(0.2)
         assert REPLY_TEXT in history_text, "reply not persisted in history"
 
+        history_msgs = msgs.json()["messages"]
+        assistant_msg = next(
+            m for m in reversed(history_msgs) if m.get("role") == "assistant"
+        )
+        regenerated = client.post(
+            f"/wb/v1/sessions/{session_id}/messages/{assistant_msg['id']}/regenerate",
+            params={"agent_id": agent_id},
+            headers=headers,
+        )
+        assert regenerated.status_code == 200 and regenerated.json()["ok"], regenerated.text
+        assert regenerated.json()["reply_id"], regenerated.text
+
+        history_msgs = client.get(
+            f"/wb/v1/sessions/{session_id}/messages",
+            params={"agent_id": agent_id},
+            headers=headers,
+        ).json()["messages"]
+        user_msg = next(m for m in history_msgs if m.get("role") == "user")
+        edited = client.post(
+            f"/wb/v1/sessions/{session_id}/messages/{user_msg['id']}/edit-resend",
+            params={"agent_id": agent_id},
+            headers=headers,
+            json={"text": "编辑重发：你好"},
+        )
+        assert edited.status_code == 200 and edited.json()["ok"], edited.text
+        edited_history = client.get(
+            f"/wb/v1/sessions/{session_id}/messages",
+            params={"agent_id": agent_id},
+            headers=headers,
+        )
+        assert edited_history.status_code == 200, edited_history.text
+        edited_text = json.dumps(edited_history.json()["messages"], ensure_ascii=False)
+        assert "编辑重发：你好" in edited_text and REPLY_TEXT in edited_text, edited_text
+
         clone = client.post(
             f"/sessions/{session_id}/clone",
             params={"agent_id": agent_id},

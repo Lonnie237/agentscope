@@ -65,6 +65,8 @@ API_SERVICES: tuple[dict, ...] = (
         "status": "phase-5",
         "endpoints": [
             "/wb/v1/sessions/{session_id}/messages/{message_id}/feedback",
+            "/wb/v1/sessions/{session_id}/messages/{message_id}/regenerate",
+            "/wb/v1/sessions/{session_id}/messages/{message_id}/edit-resend",
         ],
     },
     {
