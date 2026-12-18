@@ -68,3 +68,16 @@ def get_database_url(data_dir: str | os.PathLike[str] | None = None) -> str:
 def get_cache_url() -> str:
     """Resolve the cache/lock backend URL (not a system of record)."""
     return os.getenv("WORKBENCH_CACHE_URL", "redis://localhost:6379/0")
+
+
+def get_agentscope_database_url() -> str:
+    """Resolve the SQL URL for AgentScope core storage.
+
+    Defaults to the same database as Workbench. Workbench uses its own
+    Alembic version table (``workbench_alembic_version``), so both
+    migration histories can coexist in one physical database.
+    """
+    configured = os.getenv("AGENTSCOPE_DATABASE_URL", "").strip()
+    if configured:
+        return configured
+    return get_database_url()

@@ -27,6 +27,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         render_as_batch=(url or "").startswith("sqlite"),
+        version_table="workbench_alembic_version",
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -37,6 +38,7 @@ def do_run_migrations(connection: Connection) -> None:
         connection=connection,
         target_metadata=target_metadata,
         render_as_batch=connection.dialect.name == "sqlite",
+        version_table="workbench_alembic_version",
     )
     with context.begin_transaction():
         context.run_migrations()

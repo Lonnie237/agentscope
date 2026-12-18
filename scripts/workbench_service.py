@@ -11,21 +11,27 @@ from fastapi.middleware import Middleware
 from fastapi.middleware.cors import CORSMiddleware
 
 from agentscope.app import create_app
-from agentscope.app.message_bus import InMemoryMessageBus
-from agentscope.app.storage import RedisStorage
+from agentscope.app.message_bus import RedisMessageBus
+from agentscope.app.storage import AsyncSQLAlchemyStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
-from agentscope_workbench.config import get_workbench_paths
+from agentscope_workbench.config import (
+    get_agentscope_database_url,
+    get_workbench_paths,
+)
 from agentscope_workbench.db.migrate import upgrade_head
 
 paths = get_workbench_paths().ensure()
 upgrade_head()
 
+redis_host = os.getenv("REDIS_HOST", "localhost")
+redis_port = int(os.getenv("REDIS_PORT", "6379"))
+
 app = create_app(
-    storage=RedisStorage(
-        host=os.getenv("REDIS_HOST", "localhost"),
-        port=int(os.getenv("REDIS_PORT", "6379")),
+    storage=AsyncSQLAlchemyStorage(
+        get_agentscope_database_url(),
+        auto_migrate=True,
     ),
-    message_bus=InMemoryMessageBus(),
+    message_bus=RedisMessageBus(host=redis_host, port=redis_port),
     workspace_manager=LocalWorkspaceManager(str(paths.agentscope_workspaces)),
     enable_index_worker=False,
     extra_middlewares=[
