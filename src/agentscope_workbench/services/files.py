@@ -9,7 +9,8 @@ from typing import Any
 from uuid import uuid4
 
 from ..config import WorkbenchPaths, get_workbench_paths
-from ..repositories.files import FileRepository, LocalFileStore
+from ..repositories.file_store import LocalFileStore
+from ..repositories.sql import SqlFileRepository
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
 
@@ -45,12 +46,12 @@ class FileService:
 
     def __init__(
         self,
-        storage: Any,
+        session_factory: Any,
         paths: WorkbenchPaths | None = None,
     ) -> None:
         self._paths = (paths or get_workbench_paths()).ensure()
         self._store = LocalFileStore(self._paths.files)
-        self._repo = FileRepository(storage)
+        self._repo = SqlFileRepository(session_factory)
 
     async def upload(
         self,

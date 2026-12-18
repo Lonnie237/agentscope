@@ -16,11 +16,13 @@ from agentscope.app.message_bus import RedisMessageBus
 from agentscope.app.storage import RedisStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope_workbench.config import API_PREFIX
+from workbench_test_utils import prepare_workbench_database
 
 
 class WorkbenchFilesTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         workdir = self.enterContext(tempfile.TemporaryDirectory())
+        await prepare_workbench_database(self, workdir)
         self.data_dir = self.enterContext(tempfile.TemporaryDirectory())
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
 

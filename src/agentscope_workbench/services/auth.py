@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Workbench auth services: login payload, capabilities, /me and preferences."""
-import json
 import os
 
+from ..repositories.sql import SqlPreferenceRepository
 from ..security import (
     DEFAULT_ORG_ID,
     TOKEN_TTL_SECS,
@@ -14,45 +14,28 @@ from ..security import (
 )
 
 DEFAULT_PREFERENCES = {"uiMode": "professional"}
-PREFERENCES_KEY = "agentscope:user_prefs:{user_id}"
-# Fallback for storage backends without a Redis client (e.g. in-memory fakes).
-_PREFERENCES: dict[str, dict[str, str]] = {}
 
 
-def redis_client(storage):
-    """Return a Redis client when the storage backend exposes one."""
-    getter = getattr(storage, "get_client", None)
-    if getter is None:
-        return None
-    try:
-        return getter()
-    except Exception:
-        return None
+async def load_preferences(
+    session_factory,
+    org_id: str,
+    user_id: str,
+) -> dict[str, str]:
+    """Read persisted UI preferences from the SQL truth store."""
+    repo = SqlPreferenceRepository(session_factory)
+    stored = await repo.load(org_id, user_id)
+    return stored or dict(DEFAULT_PREFERENCES)
 
 
-async def load_preferences(storage, user_id: str) -> dict[str, str]:
-    """Read persisted UI preferences, falling back to defaults."""
-    client = redis_client(storage)
-    if client is None:
-        return dict(_PREFERENCES.get(user_id, DEFAULT_PREFERENCES))
-    raw = await client.get(PREFERENCES_KEY.format(user_id=user_id))
-    if raw:
-        try:
-            data = json.loads(raw)
-            if isinstance(data, dict) and data.get("uiMode") in ("normal", "professional"):
-                return {"uiMode": data["uiMode"]}
-        except (TypeError, ValueError):
-            pass
-    return dict(DEFAULT_PREFERENCES)
-
-
-async def save_preferences(storage, user_id: str, prefs: dict[str, str]) -> None:
-    """Persist UI preferences."""
-    client = redis_client(storage)
-    if client is None:
-        _PREFERENCES[user_id] = dict(prefs)
-        return
-    await client.set(PREFERENCES_KEY.format(user_id=user_id), json.dumps(prefs))
+async def save_preferences(
+    session_factory,
+    org_id: str,
+    user_id: str,
+    prefs: dict[str, str],
+) -> dict[str, str]:
+    """Persist UI preferences in the SQL truth store."""
+    repo = SqlPreferenceRepository(session_factory)
+    return await repo.save(org_id, user_id, prefs)
 
 
 def session_payload(user_id: str, org_id: str, role: str) -> dict:

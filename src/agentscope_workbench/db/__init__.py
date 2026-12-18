@@ -14,6 +14,11 @@ from .migrate import (
     upgrade_head_async,
 )
 from .models import FileRecordRow, MemoryEntryRow, UserPreferenceRow
+from .runtime import (
+    get_workbench_db,
+    get_workbench_session_factory,
+    reset_workbench_runtime,
+)
 
 __all__ = [
     "Base",
@@ -26,6 +31,9 @@ __all__ = [
     "create_workbench_engine",
     "downgrade_base",
     "downgrade_base_async",
+    "get_workbench_db",
+    "get_workbench_session_factory",
+    "reset_workbench_runtime",
     "upgrade_head",
     "upgrade_head_async",
     "utcnow",

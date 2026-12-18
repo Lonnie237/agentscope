@@ -14,6 +14,7 @@ from agentscope.app.storage import RedisStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import AssistantMsg, TextBlock, UserMsg
 from agentscope_workbench.config import API_PREFIX
+from workbench_test_utils import prepare_workbench_database
 
 
 class _FakeChatService:
@@ -40,6 +41,7 @@ class _FakeChatService:
 class WorkbenchMessageOpsTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         workdir = self.enterContext(tempfile.TemporaryDirectory())
+        await prepare_workbench_database(self, workdir)
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
 
         class _Storage(RedisStorage):

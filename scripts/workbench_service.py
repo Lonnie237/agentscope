@@ -15,8 +15,10 @@ from agentscope.app.message_bus import InMemoryMessageBus
 from agentscope.app.storage import RedisStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope_workbench.config import get_workbench_paths
+from agentscope_workbench.db.migrate import upgrade_head
 
 paths = get_workbench_paths().ensure()
+upgrade_head()
 
 app = create_app(
     storage=RedisStorage(

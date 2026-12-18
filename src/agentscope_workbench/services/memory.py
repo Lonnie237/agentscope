@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from ..repositories.memory import MemoryRepository
+from ..repositories.sql import SqlMemoryRepository
 
 
 def _today() -> str:
@@ -37,8 +37,8 @@ def build_entry_payload(
 class MemoryService:
     """Application service for user/agent layered memory."""
 
-    def __init__(self, storage: Any) -> None:
-        self._repo = MemoryRepository(storage)
+    def __init__(self, session_factory: Any) -> None:
+        self._repo = SqlMemoryRepository(session_factory)
 
     async def list(
         self,

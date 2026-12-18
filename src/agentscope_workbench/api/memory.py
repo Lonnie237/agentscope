@@ -11,6 +11,7 @@ from ..contracts import (
     MemoryListResponse,
     UpdateMemoryRequest,
 )
+from ..db.runtime import get_workbench_db
 from ..security import DEFAULT_ORG_ID, identity_from_headers
 from ..services.memory import MemoryService
 
@@ -32,7 +33,7 @@ async def list_memory(
     scope: str | None = Query(default=None),
     agent_id: str | None = Query(default=None),
     user_id: str = Depends(get_current_user_id),
-    storage: StorageBase = Depends(get_storage),
+    db=Depends(get_workbench_db),
 ) -> MemoryListResponse:
     if scope is not None and scope not in ("user", "agent"):
         raise HTTPException(
@@ -44,7 +45,7 @@ async def list_memory(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="agent_id_required",
         )
-    service = MemoryService(storage)
+    service = MemoryService(db)
     items = await service.list(_org_id(request), user_id, scope=scope, agent_id=agent_id)
     return MemoryListResponse(items=items)
 
@@ -60,6 +61,7 @@ async def create_memory(
     body: CreateMemoryRequest,
     user_id: str = Depends(get_current_user_id),
     storage: StorageBase = Depends(get_storage),
+    db=Depends(get_workbench_db),
 ) -> MemoryEntryResponse:
     content = body.content.strip()
     if not content:
@@ -85,7 +87,7 @@ async def create_memory(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="agent_not_found",
             )
-    service = MemoryService(storage)
+    service = MemoryService(db)
     record = await service.create(
         _org_id(request),
         user_id,
@@ -106,7 +108,7 @@ async def update_memory(
     request: Request,
     body: UpdateMemoryRequest,
     user_id: str = Depends(get_current_user_id),
-    storage: StorageBase = Depends(get_storage),
+    db=Depends(get_workbench_db),
 ) -> MemoryEntryResponse:
     patch: dict[str, str] = {}
     if body.content is not None:
@@ -124,7 +126,7 @@ async def update_memory(
                 detail="invalid_memory_status",
             )
         patch["status"] = body.status
-    service = MemoryService(storage)
+    service = MemoryService(db)
     record = await service.update(_org_id(request), user_id, entry_id, patch)
     if record is None:
         raise HTTPException(
@@ -143,9 +145,9 @@ async def delete_memory(
     entry_id: str,
     request: Request,
     user_id: str = Depends(get_current_user_id),
-    storage: StorageBase = Depends(get_storage),
+    db=Depends(get_workbench_db),
 ) -> None:
-    service = MemoryService(storage)
+    service = MemoryService(db)
     deleted = await service.soft_delete(_org_id(request), user_id, entry_id)
     if not deleted:
         raise HTTPException(

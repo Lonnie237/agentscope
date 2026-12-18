@@ -22,6 +22,7 @@ from agentscope.app.message_bus import InMemoryMessageBus
 from agentscope.app.storage import RedisStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
+from agentscope_workbench.db.migrate import upgrade_head
 
 REPLY_TEXT = "你好，我是真实后端模型，这是流式回复。"
 LLM_PORT = int(os.getenv("SLICE_A_LLM_PORT", "32501"))
@@ -113,6 +114,12 @@ def main() -> None:
     threading.Thread(target=llm_server.serve_forever, daemon=True).start()
 
     workdir = tempfile.mkdtemp(prefix="slice-a-")
+    os.environ.setdefault("WORKBENCH_DATA_DIR", workdir)
+    os.environ.setdefault(
+        "WORKBENCH_DATABASE_URL",
+        f"sqlite+aiosqlite:///{os.path.join(workdir, 'workbench.db')}",
+    )
+    upgrade_head()
     app = create_app(
         storage=RedisStorage(host="localhost", port=6379),
         message_bus=InMemoryMessageBus(),

@@ -2,10 +2,10 @@
 """Workbench auth / me / preferences API routes."""
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from agentscope.app.deps import get_current_user_id, get_storage
-from agentscope.app.storage import StorageBase
+from agentscope.app.deps import get_current_user_id
 
 from ..contracts import LoginRequest, PreferencesPatch
+from ..db.runtime import get_workbench_db
 from ..security import DEFAULT_ORG_ID, identity_from_headers, role_for
 from ..services import auth as auth_service
 
@@ -61,14 +61,14 @@ async def oidc_callback() -> dict:
 async def get_me(
     request: Request,
     user_id: str = Depends(get_current_user_id),
-    storage: StorageBase = Depends(get_storage),
+    db=Depends(get_workbench_db),
 ) -> dict:
     identity = identity_from_headers(request.headers) or {
         "user_id": user_id,
         "org_id": DEFAULT_ORG_ID,
         "role": role_for(user_id),
     }
-    prefs = await auth_service.load_preferences(storage, user_id)
+    prefs = await auth_service.load_preferences(db, identity["org_id"], user_id)
     return auth_service.me_payload(
         user_id,
         identity["role"],
@@ -79,15 +79,21 @@ async def get_me(
 
 @auth_router.patch("/me/preferences", summary="Update UI preferences")
 async def update_me_preferences(
+    request: Request,
     body: PreferencesPatch,
     user_id: str = Depends(get_current_user_id),
-    storage: StorageBase = Depends(get_storage),
+    db=Depends(get_workbench_db),
 ) -> dict:
     if body.uiMode not in ("normal", "professional"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="invalid_ui_mode",
         )
+    identity = identity_from_headers(request.headers) or {
+        "user_id": user_id,
+        "org_id": DEFAULT_ORG_ID,
+        "role": role_for(user_id),
+    }
     prefs = {"uiMode": body.uiMode}
-    await auth_service.save_preferences(storage, user_id, prefs)
+    await auth_service.save_preferences(db, identity["org_id"], user_id, prefs)
     return prefs

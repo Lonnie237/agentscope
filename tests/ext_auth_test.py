@@ -12,6 +12,7 @@ from agentscope.app import create_app
 from agentscope.app.message_bus import RedisMessageBus
 from agentscope.app.storage import AgentData, AgentRecord, RedisStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
+from workbench_test_utils import prepare_workbench_database
 
 HEADERS = {"X-User-ID": "alice"}
 
@@ -19,6 +20,7 @@ HEADERS = {"X-User-ID": "alice"}
 class ExtAuthTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         workdir = self.enterContext(tempfile.TemporaryDirectory())
+        await prepare_workbench_database(self, workdir)
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
 
         class _Storage(RedisStorage):
