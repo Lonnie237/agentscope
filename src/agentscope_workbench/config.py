@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 
+from .db_url import normalize_database_url
+
 SERVICE_NAME = "agentscope-workbench"
 API_VERSION = "v1"
 API_PREFIX = f"/wb/{API_VERSION}"
@@ -60,7 +62,7 @@ def get_database_url(data_dir: str | os.PathLike[str] | None = None) -> str:
     """
     configured = os.getenv("WORKBENCH_DATABASE_URL", "").strip()
     if configured:
-        return configured
+        return normalize_database_url(configured)
     paths = get_workbench_paths(data_dir).ensure()
     return f"sqlite+aiosqlite:///{paths.root.as_posix()}/workbench.db"
 
@@ -79,5 +81,5 @@ def get_agentscope_database_url() -> str:
     """
     configured = os.getenv("AGENTSCOPE_DATABASE_URL", "").strip()
     if configured:
-        return configured
+        return normalize_database_url(configured)
     return get_database_url()

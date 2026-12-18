@@ -9,12 +9,16 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from agentscope_workbench.db.base import Base
+from agentscope_workbench.db_url import normalize_database_url
 
 config = context.config
 
 url_from_env = os.getenv("WORKBENCH_DATABASE_URL")
 if url_from_env and not config.get_main_option("sqlalchemy.url"):
-    config.set_main_option("sqlalchemy.url", url_from_env.replace("%", "%%"))
+    config.set_main_option(
+        "sqlalchemy.url",
+        normalize_database_url(url_from_env).replace("%", "%%"),
+    )
 
 target_metadata = Base.metadata
 

@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """Workbench database package: models, engine, and Alembic migrations."""
+from . import gauss_dialect  # noqa: F401  (registers postgresql+gauss_psycopg)
+from .dm_dialect import patch_dm_async_dialect
 from .base import Base, utcnow
+
+patch_dm_async_dialect()
 from .engine import (
     create_session_factory,
     create_workbench_database,

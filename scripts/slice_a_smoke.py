@@ -22,6 +22,7 @@ from agentscope.app.message_bus import RedisMessageBus
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
+from agentscope_workbench.config import get_agentscope_database_url
 from agentscope_workbench.db.migrate import upgrade_head
 
 REPLY_TEXT = "你好，我是真实后端模型，这是流式回复。"
@@ -122,7 +123,7 @@ def main() -> None:
     upgrade_head()
     app = create_app(
         storage=AsyncSQLAlchemyStorage(
-            os.environ["WORKBENCH_DATABASE_URL"],
+            get_agentscope_database_url(),
             auto_migrate=True,
         ),
         message_bus=RedisMessageBus(host="localhost", port=6379),

@@ -5,6 +5,7 @@ from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from ..config import get_database_url
+from ..db_url import normalize_database_url
 
 
 def _ensure_sqlite_parent(url: str) -> None:
@@ -23,7 +24,7 @@ def create_workbench_engine(
     echo: bool = False,
 ) -> AsyncEngine:
     """Create an async SQLAlchemy engine for a Workbench DB URL."""
-    resolved = url or get_database_url()
+    resolved = normalize_database_url(url or get_database_url())
     _ensure_sqlite_parent(resolved)
     return create_async_engine(resolved, echo=echo, future=True)
 

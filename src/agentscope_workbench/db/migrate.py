@@ -7,11 +7,12 @@ from alembic import command
 from alembic.config import Config
 
 from ..config import get_database_url
+from ..db_url import normalize_database_url
 
 
 def alembic_config(url: str | None = None) -> Config:
     """Build an Alembic config pointed at the packaged Workbench migrations."""
-    resolved = url or get_database_url()
+    resolved = normalize_database_url(url or get_database_url())
     alembic_dir = Path(__file__).resolve().parent
     cfg = Config(str(alembic_dir / "alembic.ini"))
     cfg.set_main_option("script_location", str(alembic_dir))

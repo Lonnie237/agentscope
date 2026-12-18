@@ -17,6 +17,7 @@ from agentscope_workbench.db.migrate import (
     downgrade_base_async,
     upgrade_head_async,
 )
+from agentscope_workbench.db_url import normalize_database_url
 from agentscope_workbench.repositories.ports import (
     FileRepository as FileRepositoryPort,
 )
@@ -140,10 +141,26 @@ class WorkbenchRepositoryContractTest(IsolatedAsyncioTestCase):
             after = {row[0] for row in conn.execute("select name from sqlite_master where type='table'")}
         self.assertFalse(any(name.startswith("wb_") for name in after))
 
-    async def test_contract_on_external_sql_dialect(self) -> None:
-        url = os.getenv("WORKBENCH_TEST_EXTERNAL_DATABASE_URL", "").strip()
-        if not url:
-            self.skipTest("WORKBENCH_TEST_EXTERNAL_DATABASE_URL not configured")
-        await upgrade_head_async(url)
-        factory = await self._make_factory(url)
-        await self._assert_contracts(factory)
+    async def test_contract_on_external_sql_dialects(self) -> None:
+        env_names = (
+            "WORKBENCH_TEST_GAUSS_DATABASE_URL",
+            "WORKBENCH_TEST_DM_DATABASE_URL",
+            "WORKBENCH_TEST_EXTERNAL_DATABASE_URL",
+        )
+        configured = [
+            (name, os.getenv(name, "").strip())
+            for name in env_names
+            if os.getenv(name, "").strip()
+        ]
+        if not configured:
+            self.skipTest(
+                "set WORKBENCH_TEST_GAUSS_DATABASE_URL / "
+                "WORKBENCH_TEST_DM_DATABASE_URL / "
+                "WORKBENCH_TEST_EXTERNAL_DATABASE_URL to run",
+            )
+        for name, url in configured:
+            with self.subTest(database=name):
+                resolved = normalize_database_url(url)
+                await upgrade_head_async(resolved)
+                factory = await self._make_factory(resolved)
+                await self._assert_contracts(factory)

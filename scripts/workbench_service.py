@@ -12,8 +12,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from agentscope.app import create_app
 from agentscope.app.message_bus import RedisMessageBus
+from agentscope.app.rag.knowledge_base_manager import CollectionPerKbManager
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
+from agentscope.rag import ApproxTokenChunker, QdrantStore
 from agentscope_workbench.config import (
     get_agentscope_database_url,
     get_workbench_paths,
@@ -25,14 +27,20 @@ upgrade_head()
 
 redis_host = os.getenv("REDIS_HOST", "localhost")
 redis_port = int(os.getenv("REDIS_PORT", "6379"))
+storage = AsyncSQLAlchemyStorage(
+    get_agentscope_database_url(),
+    auto_migrate=True,
+)
 
 app = create_app(
-    storage=AsyncSQLAlchemyStorage(
-        get_agentscope_database_url(),
-        auto_migrate=True,
-    ),
+    storage=storage,
     message_bus=RedisMessageBus(host=redis_host, port=redis_port),
     workspace_manager=LocalWorkspaceManager(str(paths.agentscope_workspaces)),
+    knowledge_base_manager=CollectionPerKbManager(
+        storage=storage,
+        vector_store=QdrantStore(location=":memory:"),
+    ),
+    knowledge_chunkers=[ApproxTokenChunker],
     enable_index_worker=False,
     extra_middlewares=[
         Middleware(
