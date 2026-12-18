@@ -69,6 +69,7 @@ API_SERVICES: tuple[dict, ...] = (
             "/wb/v1/sessions/{session_id}/messages/{message_id}/edit-resend",
         ],
     },
+    # RAG 域由 Workbench 自有路由 + 归属映射 + RagProvider 端口组成
     {
         "id": "workbench-rag",
         "name": "Workbench 知识库 / RAG（provider 端口 + 归属策略）",

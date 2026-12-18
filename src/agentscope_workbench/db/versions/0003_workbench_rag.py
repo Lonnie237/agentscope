@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Add Workbench RAG knowledge-base and document ownership mappings.
+"""新增 Workbench RAG 知识库/文档归属映射表。
 
 Revision ID: 0003_workbench_rag
 Revises: 0002_workbench_users
 Create Date: 2026-12-18
+
+说明：本迁移只建 Workbench 自有映射表，不动上游 AgentScope 表结构；
+已在 SQLite / openGauss / DM8 实库验证。
 """
 from typing import Sequence, Union
 
@@ -17,6 +20,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    """创建知识库归属映射表与文档归属映射表及其查询索引。"""
+    # 知识库归属：owner_id/org_id 决定资源归属，scope/visibility 决定是否同组织只读共享
     op.create_table(
         "wb_knowledge_bases",
         sa.Column("id", sa.String(length=64), nullable=False),
@@ -40,6 +45,7 @@ def upgrade() -> None:
         "wb_knowledge_bases",
         ["org_id", "visibility", "status"],
     )
+    # 文档归属：上传文档继承所属 KB 的 org/owner/scope/visibility
     op.create_table(
         "wb_rag_documents",
         sa.Column("id", sa.String(length=64), nullable=False),
@@ -73,6 +79,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """回滚迁移：先删文档映射表及其索引，再删知识库映射表。"""
     op.drop_index("ix_wb_rag_docs_owner", table_name="wb_rag_documents")
     op.drop_index("ix_wb_rag_docs_kb_status", table_name="wb_rag_documents")
     op.drop_index("ix_wb_rag_documents_owner_id", table_name="wb_rag_documents")

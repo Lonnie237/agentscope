@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""RAG-1..RAG-4 end-to-end tests: routes, persistence, provider switch, ownership."""
+"""RAG-1 ~ RAG-4 端到端测试：路由收口、持久化、provider 切换与归属策略。
+
+测试内使用本地假 embedding HTTP 服务（确定性词袋向量），避免依赖真实云端模型；
+覆盖 openGauss/DM8 验证之外的 SQLite + 本地 Qdrant + 本地 blob 全链路。
+"""
 from __future__ import annotations
 
 import json
@@ -29,6 +33,7 @@ DIMS = 32
 
 
 def _embed(text: str, dims: int = DIMS) -> list[float]:
+    """把文本按词哈希成 dims 维归一化向量，保证相同词在检索时能命中。"""
     vector = [0.0] * dims
     for index, word in enumerate(text.lower().replace("\n", " ").split()):
         bucket = sum((pos + 1) * ord(ch) for pos, ch in enumerate(word)) + index
@@ -38,6 +43,8 @@ def _embed(text: str, dims: int = DIMS) -> list[float]:
 
 
 class _EmbeddingHandler(BaseHTTPRequestHandler):
+    """最小 OpenAI 兼容 /embeddings 服务，供上游 OpenAIEmbeddingModel 调用。"""
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
@@ -193,6 +200,7 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
         alice = self._login(client, "alice")
         bob = self._login(client, "bob")
 
+        # ===== 基础路由 / 归属默认值 / provider 状态 =====
         status_res = client.get(f"{API_PREFIX}/rag/status", headers=alice)
         self.assertEqual(status_res.status_code, 200, status_res.text)
         rag_status = status_res.json()
@@ -240,6 +248,7 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
             404,
         )
 
+        # ===== 私有知识库：上传、索引轮询、原文下载、检索 =====
         content = b"alpha beta gamma finance report knowledge base"
         upload = client.post(
             f"{API_PREFIX}/knowledge_bases/{kb_id}/documents",
@@ -296,7 +305,7 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
             {"knowledge_bases": 1, "documents": 1},
         )
 
-        # Restart: Qdrant path, blob dir and SQL records must survive.
+        # ===== 模拟服务重启：验证 SQL 记录、Qdrant 向量与 blob 均持久化 =====
         first_cm = self.clients[0]
         first_cm.__exit__(None, None, None)
         self.clients.pop(0)
@@ -327,7 +336,7 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
         self.assertGreaterEqual(search2.json()["total"], 1)
         client = restarted
 
-        # RAG-4: org visibility grants read-only access to same-org users.
+        # ===== RAG-4：org 可见性对同组织成员只读共享，编辑/删除仍限 owner =====
         invalid = client.patch(
             f"{API_PREFIX}/knowledge_bases/{kb_id}",
             headers=alice2,
@@ -394,7 +403,7 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
         )
         self.assertEqual(denied_delete.status_code, 403, denied_delete.text)
 
-        # RAG-3: provider config switch takes effect without changing contracts.
+        # ===== RAG-3：provider 配置开关生效，不支持的 provider 返回 503 =====
         with patch.dict("os.environ", {"WORKBENCH_RAG_PROVIDER": "other-provider"}):
             unavailable = client.get(f"{API_PREFIX}/knowledge_bases/", headers=alice2)
             self.assertEqual(unavailable.status_code, 503, unavailable.text)
@@ -403,7 +412,7 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
             self.assertEqual(switched["provider"], "other-provider")
             self.assertFalse(switched["provider_supported"])
 
-        # RAG-4 cleanup: deleting KB removes mappings + blobs; shared view disappears.
+        # ===== RAG-4 清理：删除 KB 同步移除映射与本地 blob，共享视图消失 =====
         deleted = client.delete(f"{API_PREFIX}/knowledge_bases/{kb_id}", headers=alice2)
         self.assertEqual(deleted.status_code, 204, deleted.text)
         self.assertEqual(client.get(f"{API_PREFIX}/knowledge_bases/", headers=bob).json()["total"], 0)
@@ -419,6 +428,7 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
         self.assertEqual(blob_files, [])
 
     def test_document_delete_cleans_mapping_and_blob(self) -> None:
+        """删除单个文档时同步清理文档映射与对应 blob 文件。"""
         client = self._open_app()
         alice = self._login(client, "alice")
         cred = self._create_credential(client, alice)

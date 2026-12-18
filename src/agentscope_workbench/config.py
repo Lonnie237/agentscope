@@ -37,14 +37,17 @@ class WorkbenchPaths:
 
     @property
     def rag(self) -> Path:
+        """RAG 域根目录（向量与原文 blob 的默认父目录）。"""
         return self.root / "rag"
 
     @property
     def rag_qdrant(self) -> Path:
+        """本地 Qdrant 持久化目录。"""
         return self.rag / "qdrant"
 
     @property
     def rag_blobs(self) -> Path:
+        """知识库上传原文 blob 存放目录。"""
         return self.rag / "blobs"
 
     def ensure(self) -> "WorkbenchPaths":
@@ -101,6 +104,7 @@ def get_agentscope_database_url() -> str:
 
 
 def _env_bool(name: str, default: bool) -> bool:
+    """解析布尔型环境变量：0/false/no/off 视为 False，空值回退默认值。"""
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
@@ -109,25 +113,41 @@ def _env_bool(name: str, default: bool) -> bool:
 
 @dataclass(frozen=True)
 class RagSettings:
-    """Runtime configuration for the Workbench RAG/KB domain."""
+    """Workbench RAG 知识库域的运行时配置快照。"""
 
+    #: 是否启用 RAG 域（WORKBENCH_RAG_ENABLED）
     enabled: bool
+    #: 当前 provider 名称（WORKBENCH_RAG_PROVIDER，默认 agentscope）
     provider: str
+    #: 向量库模式：local（本地磁盘）/ remote（远程 Qdrant）/ memory（仅内存）
     vector_mode: str
+    #: 本地 Qdrant 路径；remote/memory 模式下为 None
     qdrant_path: Path | None
+    #: 远程 Qdrant 地址；local/memory 模式下为 None
     qdrant_url: str | None
+    #: 远程 Qdrant API Key（仅服务端使用，不在状态接口返回）
     qdrant_api_key: str | None
+    #: 知识库原文 blob 目录
     blob_dir: Path
+    #: 是否在 API 进程内启动索引 worker（关闭时需另起独立 worker）
     index_worker: bool
 
 
 def get_rag_settings(data_dir: str | os.PathLike[str] | None = None) -> RagSettings:
-    """Resolve RAG provider, vector store and blob persistence settings."""
+    """解析 RAG provider、向量库与 blob 持久化配置。
+
+    优先级：
+    - 向量库：``WORKBENCH_RAG_QDRANT_URL``（远程）> ``WORKBENCH_RAG_QDRANT_PATH``
+      （本地路径或 ``:memory:``）> 默认 ``${WORKBENCH_DATA_DIR}/rag/qdrant``；
+    - blob 目录：``WORKBENCH_RAG_BLOB_DIR`` > 默认 ``${WORKBENCH_DATA_DIR}/rag/blobs``；
+    - provider：``WORKBENCH_RAG_PROVIDER`` 默认 ``agentscope``。
+    """
     paths = get_workbench_paths(data_dir)
     provider = os.getenv("WORKBENCH_RAG_PROVIDER", "agentscope").strip() or "agentscope"
     qdrant_url = os.getenv("WORKBENCH_RAG_QDRANT_URL", "").strip() or None
     qdrant_api_key = os.getenv("WORKBENCH_RAG_QDRANT_API_KEY", "").strip() or None
     if qdrant_url:
+        # 配置远程地址时不再使用本地磁盘，适合多实例共享向量库
         vector_mode = "remote"
         qdrant_path = None
     else:
@@ -139,6 +159,7 @@ def get_rag_settings(data_dir: str | os.PathLike[str] | None = None) -> RagSetti
             vector_mode = "local"
             qdrant_path = Path(raw_path).expanduser().resolve()
         else:
+            # 默认本地持久化，避免进程重启后向量数据丢失
             vector_mode = "local"
             qdrant_path = paths.rag_qdrant.resolve()
     raw_blob_dir = os.getenv("WORKBENCH_RAG_BLOB_DIR", "").strip()
@@ -155,5 +176,6 @@ def get_rag_settings(data_dir: str | os.PathLike[str] | None = None) -> RagSetti
         qdrant_url=qdrant_url,
         qdrant_api_key=qdrant_api_key,
         blob_dir=blob_dir,
+        # 开发/单进程默认内置 worker，开启后上传文档才会自动完成索引
         index_worker=_env_bool("WORKBENCH_RAG_INDEX_WORKER", True),
     )

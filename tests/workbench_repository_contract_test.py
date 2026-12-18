@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""M0: Workbench SQL repository contracts + Alembic migration checks.
+"""M0：Workbench SQL 仓储契约与 Alembic 迁移检查。
 
-Runs against SQLite by default. Set WORKBENCH_TEST_EXTERNAL_DATABASE_URL
-to additionally run the same contracts against PostgreSQL/MySQL/domestic
-SQLAlchemy-compatible databases (requires the matching async driver).
+默认跑 SQLite；设置 ``WORKBENCH_TEST_EXTERNAL_DATABASE_URL``（或
+``WORKBENCH_TEST_GAUSS_DATABASE_URL`` / ``WORKBENCH_TEST_DM_DATABASE_URL``）
+后额外在 PostgreSQL / MySQL / openGauss / DM8 上运行同一套仓储契约与 RAG 映射契约。
 """
 import os
 import sqlite3
@@ -27,6 +27,7 @@ from agentscope_workbench.repositories.ports import (
 from agentscope_workbench.repositories.ports import (
     PreferenceRepository as PreferenceRepositoryPort,
 )
+from agentscope_workbench.repositories.rag import SqlRagMappingRepository
 from agentscope_workbench.repositories.sql import (
     SqlFileRepository,
     SqlMemoryRepository,
@@ -125,6 +126,87 @@ class WorkbenchRepositoryContractTest(IsolatedAsyncioTestCase):
         await files.save(org, alice, saved)
         self.assertEqual(await files.list(org, alice), [])
 
+        # RAG 归属映射契约：覆盖默认私有、组织共享查询、文档继承与级联删除
+        rag = SqlRagMappingRepository(session_factory)
+        kb_id = f"kb-{suffix}"
+        kb = await rag.upsert_kb(
+            {
+                "id": kb_id,
+                "provider": "agentscope",
+                "provider_ref": kb_id,
+                "org_id": org,
+                "owner_id": alice,
+                "scope": "personal",
+                "visibility": "private",
+                "status": "active",
+            }
+        )
+        self.assertEqual(kb["owner_id"], alice)
+        self.assertEqual(kb["scope"], "personal")
+        self.assertEqual(kb["visibility"], "private")
+        self.assertEqual((await rag.get_kb(kb_id))["org_id"], org)
+        self.assertIsNone(await rag.get_kb(f"missing-{suffix}"))
+        self.assertEqual(await rag.list_org_shared(org, exclude_owner_id=alice), [])
+        updated_kb = await rag.update_kb(kb_id, scope="org", visibility="org")
+        assert updated_kb is not None
+        self.assertEqual((updated_kb["scope"], updated_kb["visibility"]), ("org", "org"))
+        shared = await rag.list_org_shared(org, exclude_owner_id="bob")
+        self.assertIn(kb_id, [row["id"] for row in shared])
+        self.assertNotIn(
+            kb_id,
+            [row["id"] for row in await rag.list_org_shared(org, exclude_owner_id=alice)],
+        )
+
+        doc_id = f"doc-{suffix}"
+        doc = await rag.upsert_doc(
+            {
+                "id": doc_id,
+                "knowledge_base_id": kb_id,
+                "provider": "agentscope",
+                "provider_ref": doc_id,
+                "org_id": org,
+                "owner_id": alice,
+                "scope": "org",
+                "visibility": "org",
+                "filename": "rag-contract.txt",
+                "status": "active",
+            }
+        )
+        self.assertEqual(doc["knowledge_base_id"], kb_id)
+        await rag.update_docs_access(kb_id, scope="org", visibility="org")
+        docs = await rag.list_docs_for_kb(kb_id)
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(
+            (docs[0]["owner_id"], docs[0]["scope"], docs[0]["visibility"]),
+            (alice, "org", "org"),
+        )
+        self.assertTrue(await rag.delete_doc(doc_id))
+        self.assertFalse(await rag.delete_doc(doc_id))
+        self.assertEqual(await rag.list_docs_for_kb(kb_id), [])
+
+        doc_two = f"doc2-{suffix}"
+        await rag.upsert_doc(
+            {
+                "id": doc_two,
+                "knowledge_base_id": kb_id,
+                "provider": "agentscope",
+                "provider_ref": doc_two,
+                "org_id": org,
+                "owner_id": alice,
+                "scope": "org",
+                "visibility": "org",
+                "filename": "rag-cascade.txt",
+                "status": "active",
+            }
+        )
+        self.assertTrue(await rag.delete_kb(kb_id))
+        self.assertFalse(await rag.delete_kb(kb_id))
+        self.assertIsNone(await rag.get_kb(kb_id))
+        self.assertEqual(await rag.list_docs_for_kb(kb_id), [])
+        counts = await rag.counts()
+        self.assertGreaterEqual(counts["knowledge_bases"], 0)
+        self.assertGreaterEqual(counts["documents"], 0)
+
     async def test_contract_on_sqlite_after_alembic_upgrade(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         db_path = Path(tmp) / "workbench.db"
@@ -133,7 +215,16 @@ class WorkbenchRepositoryContractTest(IsolatedAsyncioTestCase):
         self.assertTrue(db_path.exists())
         with sqlite3.connect(db_path) as conn:
             tables = {row[0] for row in conn.execute("select name from sqlite_master where type='table'")}
-        self.assertTrue({"wb_user_preferences", "wb_memory_entries", "wb_file_records"} <= tables)
+        self.assertTrue(
+            {
+                "wb_user_preferences",
+                "wb_memory_entries",
+                "wb_file_records",
+                "wb_knowledge_bases",
+                "wb_rag_documents",
+            }
+            <= tables
+        )
         factory = await self._make_factory(url)
         await self._assert_contracts(factory)
         await downgrade_base_async(url)

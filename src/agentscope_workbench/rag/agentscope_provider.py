@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AgentScope knowledge-base service backed RAG provider (default fallback)."""
+"""基于 AgentScope 上游知识库服务的默认 RAG provider（兜底实现）。"""
 from __future__ import annotations
 
 from typing import IO, Any, AsyncIterator
@@ -11,7 +11,11 @@ from .ports import RagProvider
 
 
 class AgentScopeRagProvider(RagProvider):
-    """Adapter over upstream ``KnowledgeBaseService``."""
+    """``RagProvider`` 的 AgentScope 适配器。
+
+    本身不保存业务状态，只把请求转发给 ``app.state.knowledge_base_service``；
+    归属映射、可见性校验等 Workbench 侧逻辑留在 HTTP 层与 policy 中。
+    """
 
     name = "agentscope"
 
@@ -21,6 +25,7 @@ class AgentScopeRagProvider(RagProvider):
 
     @classmethod
     def from_request(cls, request: Request, settings: RagSettings) -> "AgentScopeRagProvider":
+        """从应用状态取知识库服务；未装配时返回 503，而不是抛 AttributeError。"""
         service = getattr(request.app.state, "knowledge_base_service", None)
         if service is None:
             raise HTTPException(
@@ -38,6 +43,7 @@ class AgentScopeRagProvider(RagProvider):
         embedding_model_config: Any,
         chunker_config: Any,
     ) -> Any:
+        # 上游会分配向量集合、校验维度策略并持久化 KnowledgeBaseRecord
         return await self._service.create_knowledge_base(
             user_id=user_id,
             name=name,
@@ -57,6 +63,7 @@ class AgentScopeRagProvider(RagProvider):
         orderby: str = "create_time",
         desc: bool = True,
     ) -> tuple[list[Any], int]:
+        # 上游通过 ResourceAccessService 合并“自己的 KB + 共享可见 KB”
         return await self._service.list_knowledge_base_views(
             user_id,
             knowledge_base_id=knowledge_base_id,
@@ -83,6 +90,7 @@ class AgentScopeRagProvider(RagProvider):
         )
 
     async def delete_knowledge_base(self, *, user_id: str, knowledge_base_id: str) -> None:
+        # 上游按“向量集合 → 存储记录 → blob”顺序清理；失败时保留原文件以便重试
         await self._service.delete_knowledge_base(user_id, knowledge_base_id)
 
     async def register_document(
@@ -95,6 +103,7 @@ class AgentScopeRagProvider(RagProvider):
         size: int,
         content_type: str | None,
     ) -> Any:
+        # 上游负责写 blob、持久化 pending 记录并经消息总线投递索引任务
         return await self._service.register_document(
             user_id=user_id,
             knowledge_base_id=knowledge_base_id,
@@ -127,6 +136,7 @@ class AgentScopeRagProvider(RagProvider):
         )
 
     def status(self) -> dict[str, Any]:
+        """仅返回 provider 与存储模式等非敏感状态。"""
         return {
             "provider": self.name,
             "vector_mode": self._settings.vector_mode,

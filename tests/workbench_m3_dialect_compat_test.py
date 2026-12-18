@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""M3: GaussDB/Dameng URL normalization + dialect preflight + offline migrations."""
+"""M3：GaussDB/达梦 URL 归一化、方言预检与离线迁移 SQL 校验。
+
+离线 SQL 断言与 SQLite 迁移断言均需覆盖 Workbench 全部自有表（含 RAG 归属映射表）。
+"""
 import contextlib
 import io
 import os
@@ -115,6 +118,8 @@ class WorkbenchM3DialectCompatTest(IsolatedAsyncioTestCase):
                 self.assertIn("CREATE TABLE wb_user_preferences", sql)
                 self.assertIn("CREATE TABLE wb_memory_entries", sql)
                 self.assertIn("CREATE TABLE wb_file_records", sql)
+                self.assertIn("CREATE TABLE wb_knowledge_bases", sql)
+                self.assertIn("CREATE TABLE wb_rag_documents", sql)
 
     async def test_sqlite_migration_still_works_after_version_table_change(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -132,3 +137,5 @@ class WorkbenchM3DialectCompatTest(IsolatedAsyncioTestCase):
             }
         self.assertIn("workbench_alembic_version", tables)
         self.assertIn("wb_memory_entries", tables)
+        self.assertIn("wb_knowledge_bases", tables)
+        self.assertIn("wb_rag_documents", tables)

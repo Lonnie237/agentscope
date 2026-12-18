@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Stable Workbench API v1 router."""
+"""Workbench 稳定 API v1 路由入口（统一挂在 ``/wb/v1`` 下）。"""
 from fastapi import APIRouter
 
 from ..adapters.agentscope import upstream_version
@@ -14,11 +14,13 @@ from .messages import messages_router
 from .rag import rag_router
 
 workbench_router = APIRouter(prefix=API_PREFIX, tags=["workbench"])
+# 自有业务路由优先注册，保证与上游同路径时由 Workbench 实现生效
 workbench_router.include_router(auth_router)
 workbench_router.include_router(memory_router)
 workbench_router.include_router(files_router)
 workbench_router.include_router(messages_router)
 workbench_router.include_router(api_catalog_router)
+# RAG 路由必须先于上游知识库 adapter 挂载（覆盖创建/列表/上传/下载等核心路径）
 workbench_router.include_router(rag_router)
 include_upstream_routes(workbench_router)
 

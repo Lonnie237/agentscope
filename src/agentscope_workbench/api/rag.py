@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Workbench-owned RAG API under ``/wb/v1/knowledge_bases`` and ``/wb/v1/rag``.
+"""Workbench 知识库 / RAG HTTP 接口（``/wb/v1/knowledge_bases`` 与 ``/wb/v1/rag``）。
 
-The workbench router mounts the upstream knowledge-base router as an
-adapter, while the endpoints here override the mutation/listing paths to
-enforce ownership metadata, provider boundaries and cleanup.
+设计说明：
+- Workbench 自有路由先于上游知识库路由挂载，覆盖创建、列表、更新、删除、
+  文档上传/删除/状态/原文下载等核心路径，用来强制写入归属元数据、隔离
+  provider 边界并保证删除清理；
+- 上游 ``knowledge_base_router`` 通过过滤后的 adapter 挂载，继续提供
+  embedding_models、chunkers、search、download_token 等剩余能力；
+- 所有实际知识库操作都经 ``RagProvider`` 端口转发，默认由
+  ``AgentScopeRagProvider`` 兜底，方便后续替换外部 RAG 服务。
 """
 from __future__ import annotations
 
@@ -49,24 +54,34 @@ rag_router = APIRouter(tags=["workbench-rag"])
 
 
 class WorkbenchCreateKnowledgeBaseRequest(CreateKnowledgeBaseRequest):
+    """创建知识库请求：在上游字段基础上增加 Workbench 归属字段。"""
+
+    # scope=personal 时只允许 private；scope=org 时可见性可为 private 或 org
     scope: Literal["personal", "org"] = "personal"
     visibility: Literal["private", "org"] = "private"
 
 
 class WorkbenchUpdateKnowledgeBaseRequest(UpdateKnowledgeBaseRequest):
+    """更新知识库请求：可同时修改名称、描述以及归属可见性（仅 owner）。"""
+
     scope: Literal["personal", "org"] | None = None
     visibility: Literal["private", "org"] | None = None
 
 
 class WorkbenchKnowledgeBaseView(KnowledgeBaseView):
+    """知识库响应视图：在上游视图上补齐 Workbench 侧归属与 provider 信息。"""
+
     org_id: str = ""
     scope: str = "personal"
     visibility: str = "private"
     provider: str = "agentscope"
+    # 前端只读提示需要展示所有者姓名；owner_id 仍只在服务端映射表中保留
     owner: str | None = None
 
 
 class WorkbenchListKnowledgeBasesResponse(BaseModel):
+    """知识库分页列表响应（带 Workbench 归属元数据）。"""
+
     knowledge_bases: list[WorkbenchKnowledgeBaseView]
     total: int
     page: int = 1
@@ -74,11 +89,15 @@ class WorkbenchListKnowledgeBasesResponse(BaseModel):
 
 
 class RagMappingCounts(BaseModel):
+    """Workbench 归属映射表中的 KB / 文档数量。"""
+
     knowledge_bases: int = 0
     documents: int = 0
 
 
 class RagStatusResponse(BaseModel):
+    """RAG 运行配置与映射状态（不返回 API Key 等敏感信息）。"""
+
     enabled: bool
     provider: str
     provider_supported: bool
@@ -92,6 +111,7 @@ class RagStatusResponse(BaseModel):
 
 
 async def get_rag_provider(request: Request) -> AgentScopeRagProvider:
+    """解析当前生效的 RAG provider；未启用或不支持时直接返回 503。"""
     settings = get_rag_settings()
     if not settings.enabled:
         raise HTTPException(
@@ -107,6 +127,7 @@ async def get_rag_provider(request: Request) -> AgentScopeRagProvider:
 
 
 def _validate_access(scope: str, visibility: str) -> None:
+    """校验 scope 与 visibility 的合法组合，避免出现越权可见配置。"""
     if scope == "personal" and visibility != "private":
         raise HTTPException(
             status_code=422,
@@ -120,6 +141,7 @@ def _validate_access(scope: str, visibility: str) -> None:
 
 
 async def _caller_org(request: Request, user_id: str, db) -> str:
+    """解析调用方所属组织：优先取账号表中的 org_id，其次回退到 token/默认组织。"""
     identity = identity_from_headers(request.headers)
     org_id = str(identity["org_id"]) if identity else DEFAULT_ORG_ID
     user = await SqlUserRepository(db).get(user_id)
@@ -135,7 +157,9 @@ async def _enrich_view(
     org_id: str,
     owner: str | None = None,
 ) -> WorkbenchKnowledgeBaseView:
+    """把 Workbench 归属映射合并进上游知识库视图；老数据无映射时按私有资源兜底。"""
     data = view.model_dump()
+    # 上游模型把 owner_id 设为 exclude=True，这里校验子类模型时必须显式补回
     data["owner_id"] = mapping["owner_id"] if mapping else view.owner_id
     data["owner"] = owner
     if mapping:
@@ -152,8 +176,9 @@ async def _enrich_view(
     return WorkbenchKnowledgeBaseView.model_validate(data)
 
 
-@rag_router.get("/rag/status", response_model=RagStatusResponse, summary="Workbench RAG runtime status")
+@rag_router.get("/rag/status", response_model=RagStatusResponse, summary="查看 RAG 运行状态")
 async def rag_status(request: Request, db=Depends(get_workbench_db)) -> RagStatusResponse:
+    """返回当前 RAG provider、向量库/blob 持久化模式、索引 worker 与映射数量。"""
     settings = get_rag_settings()
     counts = await SqlRagMappingRepository(db).counts()
     return RagStatusResponse(
@@ -174,7 +199,7 @@ async def rag_status(request: Request, db=Depends(get_workbench_db)) -> RagStatu
     "/knowledge_bases/",
     response_model=CreateKnowledgeBaseResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a knowledge base with Workbench ownership metadata",
+    summary="创建知识库并写入归属映射",
 )
 async def create_knowledge_base(
     request: Request,
@@ -183,6 +208,10 @@ async def create_knowledge_base(
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
     db=Depends(get_workbench_db),
 ) -> CreateKnowledgeBaseResponse:
+    """先校验归属组合，再调用 provider 创建 KB，最后落 Workbench 归属映射。
+
+    映射写入失败时尽力回滚上游 KB，避免出现“上游存在但 Workbench 无归属记录”的孤儿资源。
+    """
     _validate_access(body.scope, body.visibility)
     record = await provider.create_knowledge_base(
         user_id=user_id,
@@ -205,6 +234,7 @@ async def create_knowledge_base(
             }
         )
     except Exception:
+        # 归属映射没写成功就回收刚创建的上游资源，保持两边一致
         try:
             await provider.delete_knowledge_base(
                 user_id=user_id,
@@ -219,7 +249,7 @@ async def create_knowledge_base(
 @rag_router.get(
     "/knowledge_bases/",
     response_model=WorkbenchListKnowledgeBasesResponse,
-    summary="List visible knowledge bases with ownership metadata",
+    summary="列出可见知识库并补充归属元数据",
 )
 async def list_knowledge_bases(
     request: Request,
@@ -233,6 +263,7 @@ async def list_knowledge_bases(
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
     db=Depends(get_workbench_db),
 ) -> WorkbenchListKnowledgeBasesResponse:
+    """调用 provider 获取可见 KB（含同组织只读共享），再合并 Workbench 归属与 owner 姓名。"""
     views, total = await provider.list_knowledge_base_views(
         user_id,
         knowledge_base_id=id,
@@ -269,18 +300,20 @@ async def list_knowledge_bases(
 @rag_router.patch(
     "/knowledge_bases/{knowledge_base_id}",
     response_model=WorkbenchKnowledgeBaseView,
-    summary="Update knowledge base metadata and access visibility",
+    summary="更新知识库信息与归属可见性",
 )
 async def update_knowledge_base(
     request: Request,
     body: WorkbenchUpdateKnowledgeBaseRequest,
-    knowledge_base_id: str = Path(description="The knowledge base id."),
+    knowledge_base_id: str = Path(description="知识库 ID"),
     user_id: str = Depends(get_current_user_id),
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
     db=Depends(get_workbench_db),
 ) -> WorkbenchKnowledgeBaseView:
+    """更新名称/描述与 scope/visibility；只有 owner 可以修改归属可见性。"""
     repo = SqlRagMappingRepository(db)
     mapping = await repo.get_kb(knowledge_base_id)
+    # 同组织只读共享成员不允许调整归属；上游 provider 仍会再次校验编辑权
     if mapping is not None and mapping["owner_id"] != user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -299,6 +332,7 @@ async def update_knowledge_base(
         description=body.description,
     )
     if mapping is None:
+        # 兼容迁移前创建的老 KB：首次更新时补建 Workbench 归属映射
         mapping = await repo.upsert_kb(
             {
                 "id": knowledge_base_id,
@@ -317,6 +351,7 @@ async def update_knowledge_base(
             scope=next_scope,
             visibility=next_visibility,
         ) or mapping
+    # 文档归属跟随所属知识库同步变化，避免 KB 与文档映射权限不一致
     await repo.update_docs_access(
         knowledge_base_id,
         scope=next_scope,
@@ -342,14 +377,15 @@ async def update_knowledge_base(
 @rag_router.delete(
     "/knowledge_bases/{knowledge_base_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Delete a knowledge base and its Workbench mappings",
+    summary="删除知识库及其 Workbench 归属映射",
 )
 async def delete_knowledge_base(
-    knowledge_base_id: str = Path(description="The knowledge base id."),
+    knowledge_base_id: str = Path(description="知识库 ID"),
     user_id: str = Depends(get_current_user_id),
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
     db=Depends(get_workbench_db),
 ) -> None:
+    """先让 provider 删除向量/记录/blob，成功后再清理 Workbench 映射（含文档映射级联）。"""
     await provider.delete_knowledge_base(
         user_id=user_id,
         knowledge_base_id=knowledge_base_id,
@@ -361,17 +397,18 @@ async def delete_knowledge_base(
     "/knowledge_bases/{knowledge_base_id}/documents",
     response_model=UploadKnowledgeDocumentResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Upload a document and record its Workbench ownership mapping",
+    summary="上传文档并写入 Workbench 归属映射",
 )
 async def upload_knowledge_document(
     request: Request,
-    knowledge_base_id: str = Path(description="The knowledge base id."),
-    file: UploadFile = File(description="The document to index (PDF, TXT, Markdown, …)."),
+    knowledge_base_id: str = Path(description="知识库 ID"),
+    file: UploadFile = File(description="待索引文档（PDF/TXT/Markdown 等）"),
     content_type: str | None = Form(default=None),
     user_id: str = Depends(get_current_user_id),
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
     db=Depends(get_workbench_db),
 ) -> UploadKnowledgeDocumentResponse:
+    """上传文档后继承所属 KB 的归属字段写入文档映射；映射失败则回收上游文档。"""
     record = await provider.register_document(
         user_id=user_id,
         knowledge_base_id=knowledge_base_id,
@@ -388,6 +425,7 @@ async def upload_knowledge_document(
         if kb_mapping
         else await _caller_org(request, user_id, db)
     )
+    # 文档默认继承知识库的 scope/visibility；老知识库无映射时按私有资源处理
     scope = kb_mapping["scope"] if kb_mapping else "personal"
     visibility = kb_mapping["visibility"] if kb_mapping else "private"
     try:
@@ -406,6 +444,7 @@ async def upload_knowledge_document(
             }
         )
     except Exception:
+        # 文档映射写入失败时尽量删除刚注册的上游文档，避免孤儿文档
         try:
             await provider.delete_document(
                 user_id=user_id,
@@ -425,15 +464,16 @@ async def upload_knowledge_document(
 @rag_router.delete(
     "/knowledge_bases/{knowledge_base_id}/documents/{document_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Delete a document and its Workbench mapping",
+    summary="删除文档及其 Workbench 映射",
 )
 async def delete_knowledge_document(
-    knowledge_base_id: str = Path(description="The knowledge base id."),
-    document_id: str = Path(description="The document id."),
+    knowledge_base_id: str = Path(description="知识库 ID"),
+    document_id: str = Path(description="文档 ID"),
     user_id: str = Depends(get_current_user_id),
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
     db=Depends(get_workbench_db),
 ) -> None:
+    """先删上游文档（向量/记录/blob），成功后删除 Workbench 文档归属映射。"""
     await provider.delete_document(
         user_id=user_id,
         knowledge_base_id=knowledge_base_id,
@@ -445,15 +485,17 @@ async def delete_knowledge_document(
 @rag_router.get(
     "/knowledge_bases/{knowledge_base_id}/documents/status",
     response_model=ListKnowledgeDocumentStatusResponse,
-    summary="Batch-query indexing status of documents",
+    summary="批量查询文档索引状态",
 )
 async def list_knowledge_document_status(
-    knowledge_base_id: str = Path(description="The knowledge base id."),
-    ids: str = Query(description="Comma-separated document ids."),
+    knowledge_base_id: str = Path(description="知识库 ID"),
+    ids: str = Query(description="逗号分隔的文档 ID 列表"),
     user_id: str = Depends(get_current_user_id),
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
 ) -> ListKnowledgeDocumentStatusResponse:
+    """供前端轮询索引进度使用；显式定义在 ``{document_id}`` 路由之前，避免被原文下载路由吞掉。"""
     document_ids = [tok for tok in (part.strip() for part in ids.split(",")) if tok]
+    # provider 端口未单独暴露状态批量查询，直接复用上游服务的同一实现
     records = await provider._service.get_document_status(  # noqa: SLF001
         user_id,
         knowledge_base_id,
@@ -466,11 +508,11 @@ async def list_knowledge_document_status(
 
 @rag_router.get(
     "/knowledge_bases/{knowledge_base_id}/documents/{document_id}",
-    summary="Fetch the original uploaded file (Bearer, X-User-ID or download token)",
+    summary="下载/预览原始文档（支持 Bearer、X-User-ID 或 download token）",
 )
 async def read_knowledge_document(
-    knowledge_base_id: str = Path(description="The knowledge base id."),
-    document_id: str = Path(description="The document id."),
+    knowledge_base_id: str = Path(description="知识库 ID"),
+    document_id: str = Path(description="文档 ID"),
     download: bool = Query(default=False),
     token: str | None = Query(default=None),
     authorization: str | None = Header(default=None),
@@ -478,6 +520,11 @@ async def read_knowledge_document(
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
     download_secret: str = Depends(get_download_secret),
 ) -> StreamingResponse:
+    """按 download token → Bearer → X-User-ID 顺序鉴权并流式返回原文。
+
+    上游原生路由只认 X-User-ID 或 token；这里补上 Bearer 分支，保证
+    ``knowledgeBaseApi.fetchDocumentText`` 在真实登录态下可直接预览文本。
+    """
     if token is not None:
         try:
             user_id = verify_download_token(
@@ -513,6 +560,7 @@ async def read_knowledge_document(
     )
     data = record.data
     media_type = (data.content_type or "").split(";")[0].strip().lower() or "application/octet-stream"
+    # 只有不可执行脚本的安全媒体类型允许内联预览，其余一律强制附件下载，防止 XSS
     inline = not download and media_type in INLINE_MEDIA_TYPES
     disposition = "inline" if inline else "attachment"
     filename = quote(data.filename or "download", safe="")

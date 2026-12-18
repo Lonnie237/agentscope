@@ -76,19 +76,23 @@ class MemoryEntryRow(Base):
 
 
 class KnowledgeBaseMappingRow(Base):
-    """Workbench ownership mapping for an upstream knowledge base."""
+    """知识库归属映射表（Workbench 自有，不随上游存储结构变化）。"""
 
     __tablename__ = "wb_knowledge_bases"
     __table_args__ = (
+        # 按 owner 查个人 KB；按 org + visibility + status 查组织共享 KB
         Index("ix_wb_kb_owner", "owner_id", "status"),
         Index("ix_wb_kb_org_visibility", "org_id", "visibility", "status"),
     )
 
+    # 主键与上游知识库 ID 保持一致（agentscope provider 下 provider_ref == id）
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # 实际承载 KB 的 provider 名称与外部引用 ID，便于后续切换外部 RAG
     provider: Mapped[str] = mapped_column(String(32), nullable=False, default="agentscope")
     provider_ref: Mapped[str] = mapped_column(String(128), nullable=False)
     org_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     owner_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    # 归属粒度：personal（个人）/ org（组织）；可见性：private / org（同组织只读）
     scope: Mapped[str] = mapped_column(String(16), nullable=False, default="personal")
     visibility: Mapped[str] = mapped_column(String(16), nullable=False, default="private")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
@@ -102,20 +106,23 @@ class KnowledgeBaseMappingRow(Base):
 
 
 class RagDocumentMappingRow(Base):
-    """Workbench mapping for a document owned by a knowledge base."""
+    """知识库文档归属映射表（上传文档时继承所属 KB 的归属与可见性）。"""
 
     __tablename__ = "wb_rag_documents"
     __table_args__ = (
+        # 删除知识库时按 kb_id 批量清理；同时支持按 owner 统计
         Index("ix_wb_rag_docs_kb_status", "knowledge_base_id", "status"),
         Index("ix_wb_rag_docs_owner", "owner_id", "status"),
     )
 
+    # 主键为上游文档 ID；knowledge_base_id 关联 wb_knowledge_bases.id
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     knowledge_base_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     provider: Mapped[str] = mapped_column(String(32), nullable=False, default="agentscope")
     provider_ref: Mapped[str] = mapped_column(String(128), nullable=False)
     org_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     owner_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    # 文档的 scope/visibility 跟随 KB，KB 可见性变更时由仓储批量同步
     scope: Mapped[str] = mapped_column(String(16), nullable=False, default="personal")
     visibility: Mapped[str] = mapped_column(String(16), nullable=False, default="private")
     filename: Mapped[str] = mapped_column(String(255), nullable=False, default="")
