@@ -21,6 +21,26 @@ class UserPreferenceRow(Base):
     )
 
 
+class UserRow(Base):
+    """Login accounts (username/id + PBKDF2 password hash)."""
+
+    __tablename__ = "wb_users"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="user")
+    title: Mapped[str] = mapped_column(String(64), nullable=False, default="业务岗")
+    org_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
 class MemoryEntryRow(Base):
     """Layered user/agent memory entries."""
 

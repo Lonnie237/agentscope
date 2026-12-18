@@ -12,7 +12,7 @@ from agentscope.app import create_app
 from agentscope.app.message_bus import RedisMessageBus
 from agentscope.app.storage import AgentData, AgentRecord, RedisStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
-from workbench_test_utils import prepare_workbench_database
+from workbench_test_utils import TEST_PASSWORD, prepare_workbench_database
 
 HEADERS = {"X-User-ID": "alice"}
 
@@ -65,7 +65,7 @@ class ExtAuthTest(IsolatedAsyncioTestCase):
         )
 
     def test_login_issues_token_and_me_accepts_bearer_only(self) -> None:
-        login = self.client.post("/auth/login", json={"userId": "mock-user"})
+        login = self.client.post("/auth/login", json={"userId": "mock-user", "password": TEST_PASSWORD})
         self.assertEqual(login.status_code, 200)
         payload = login.json()
         self.assertEqual(payload["id"], "mock-user")
@@ -115,7 +115,7 @@ class ExtAuthTest(IsolatedAsyncioTestCase):
         self.assertEqual(credential_type_for_provider("deepseek"), "deepseek_credential")
 
     def test_admin_login_gets_admin_capabilities(self) -> None:
-        login = self.client.post("/auth/login", json={"username": "mock-admin"})
+        login = self.client.post("/auth/login", json={"username": "mock-admin", "password": TEST_PASSWORD})
         self.assertEqual(login.status_code, 200)
         token = login.json()["access_token"]
         me = self.client.get(

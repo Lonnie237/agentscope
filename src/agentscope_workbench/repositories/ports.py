@@ -18,6 +18,17 @@ class PreferenceRepository(Protocol):
 
 
 @runtime_checkable
+class UserRepository(Protocol):
+    async def get(self, user_id: str, org_id: str | None = None) -> dict[str, Any] | None: ...
+
+    async def create(self, data: dict[str, Any]) -> dict[str, Any]: ...
+
+    async def save(self, data: dict[str, Any]) -> dict[str, Any]: ...
+
+    async def list(self, org_id: str | None = None) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
 class MemoryRepository(Protocol):
     async def list(
         self,

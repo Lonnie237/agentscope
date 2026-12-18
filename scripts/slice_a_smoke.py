@@ -153,8 +153,28 @@ def main() -> None:
         else:
             raise RuntimeError("backend did not start")
 
+        admin_username = os.getenv("AGENTSCOPE_DEFAULT_ADMIN_USERNAME", "admin")
+        admin_password = os.getenv("AGENTSCOPE_DEFAULT_ADMIN_PASSWORD", "Admin@123456")
+        admin_login = client.post(
+            "/auth/login",
+            json={"username": admin_username, "password": admin_password},
+        )
+        assert admin_login.status_code == 200, admin_login.text
+        admin_headers = {
+            "Authorization": f"Bearer {admin_login.json()['access_token']}",
+        }
         user = f"slice-user-{uuid.uuid4().hex[:8]}"
-        login = client.post("/auth/login", json={"userId": user})
+        user_password = "SlicePass@123"
+        created_user = client.post(
+            "/wb/v1/admin/users",
+            headers=admin_headers,
+            json={"username": user, "password": user_password, "name": "Slice 用户"},
+        )
+        assert created_user.status_code == 201, created_user.text
+        login = client.post(
+            "/auth/login",
+            json={"userId": user, "password": user_password},
+        )
         assert login.status_code == 200, login.text
         token = login.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}

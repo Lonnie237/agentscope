@@ -55,6 +55,45 @@ def credential_type_for_provider(provider: str) -> str:
     return provider if provider.endswith("_credential") else f"{provider}_credential"
 
 
+_PASSWORD_ITERATIONS = 120_000
+
+
+def hash_password(password: str, iterations: int = _PASSWORD_ITERATIONS) -> str:
+    """Hash a plaintext password with PBKDF2-HMAC-SHA256."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        iterations,
+    )
+    return (
+        f"pbkdf2_sha256${iterations}$"
+        f"{base64.b64encode(salt).decode('ascii')}$"
+        f"{base64.b64encode(digest).decode('ascii')}"
+    )
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    """Verify a plaintext password against a stored PBKDF2 hash."""
+    try:
+        algorithm, iterations_text, salt_b64, digest_b64 = encoded.split("$", 3)
+        if algorithm != "pbkdf2_sha256":
+            return False
+        iterations = int(iterations_text)
+        salt = base64.b64decode(salt_b64.encode("ascii"))
+        expected = base64.b64decode(digest_b64.encode("ascii"))
+    except (ValueError, TypeError):
+        return False
+    actual = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        iterations,
+    )
+    return hmac.compare_digest(actual, expected)
+
+
 def _auth_secret() -> str:
     configured = os.getenv("AGENTSCOPE_AUTH_SECRET", "").strip()
     if configured:

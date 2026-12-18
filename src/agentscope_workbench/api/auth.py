@@ -8,6 +8,7 @@ from ..contracts import LoginRequest, PreferencesPatch
 from ..db.runtime import get_workbench_db
 from ..security import DEFAULT_ORG_ID, identity_from_headers, role_for
 from ..services import auth as auth_service
+from ..services.auth import AuthError
 
 auth_router = APIRouter(tags=["workbench-auth"])
 
@@ -17,17 +18,20 @@ async def list_accounts() -> list[dict]:
     return auth_service.accounts_payload()
 
 
-@auth_router.post("/auth/login", summary="Dev login: issue Bearer token")
-async def login(body: LoginRequest) -> dict:
-    user_id = (body.userId or body.username or "").strip()
-    if not user_id:
+@auth_router.post("/auth/login", summary="Account/password login: issue Bearer token")
+async def login(
+    body: LoginRequest,
+    db=Depends(get_workbench_db),
+) -> dict:
+    username = (body.userId or body.username or "").strip()
+    try:
+        user = await auth_service.authenticate_user(db, username, body.password)
+    except AuthError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="username_required",
-        )
-    org_id = DEFAULT_ORG_ID
-    role = role_for(user_id)
-    return auth_service.session_payload(user_id, org_id, role)
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    return auth_service.session_payload(user)
 
 
 @auth_router.get("/auth/oidc/config", summary="OIDC provider configuration")
@@ -68,11 +72,14 @@ async def get_me(
         "org_id": DEFAULT_ORG_ID,
         "role": role_for(user_id),
     }
-    prefs = await auth_service.load_preferences(db, identity["org_id"], user_id)
+    user = await auth_service.get_user(db, user_id)
+    org_id = user.get("org_id", identity["org_id"]) if user else identity["org_id"]
+    prefs = await auth_service.load_preferences(db, org_id, user_id)
     return auth_service.me_payload(
+        user,
         user_id,
         identity["role"],
-        identity["org_id"],
+        org_id,
         prefs,
     )
 

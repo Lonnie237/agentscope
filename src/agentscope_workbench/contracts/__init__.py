@@ -44,10 +44,50 @@ class ApiCatalogResponse(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    """Developer login payload."""
+    """Account/password login payload."""
 
     userId: str | None = Field(default=None, description="User id (login username).")
     username: str | None = Field(default=None, description="Alias for userId.")
+    password: str | None = Field(default=None, description="Account password.")
+
+
+class CreateUserRequest(BaseModel):
+    """Admin create-user payload."""
+
+    username: str = Field(description="Login username / user id.")
+    password: str = Field(description="Initial password.")
+    name: str | None = None
+    role: Literal["user", "admin"] = "user"
+    title: str | None = None
+
+
+class UpdateUserRequest(BaseModel):
+    """Admin user update payload."""
+
+    role: Literal["user", "admin"] | None = None
+    status: Literal["active", "disabled"] | None = None
+    title: str | None = None
+
+
+class UserResponse(BaseModel):
+    """Public account view (never includes password hash)."""
+
+    id: str
+    username: str | None = None
+    name: str
+    role: str
+    title: str
+    status: str
+    org_id: str | None = None
+    created_at: str
+    updated_at: str | None = None
+
+
+class UserListResponse(BaseModel):
+    """Admin user list payload."""
+
+    users: list[UserResponse]
+    total: int
 
 
 class PreferencesPatch(BaseModel):

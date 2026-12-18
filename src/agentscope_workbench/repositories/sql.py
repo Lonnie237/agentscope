@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..db.base import utcnow
-from ..db.models import FileRecordRow, MemoryEntryRow, UserPreferenceRow
+from ..db.models import FileRecordRow, MemoryEntryRow, UserPreferenceRow, UserRow
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -63,6 +63,102 @@ def _file_dict(row: FileRecordRow) -> dict[str, Any]:
         "updated_at": _iso(row.updated_at),
         "deleted_at": _iso(row.deleted_at),
     }
+
+
+def _user_dict(row: UserRow) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "username": row.id,
+        "name": row.name,
+        "role": row.role,
+        "title": row.title,
+        "org_id": row.org_id,
+        "status": row.status,
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
+    }
+
+
+class SqlUserRepository:
+    """SQL implementation for login accounts."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def get_with_password(self, user_id: str) -> dict[str, Any] | None:
+        async with self._session_factory() as session:
+            row = await session.get(UserRow, user_id)
+            if row is None:
+                return None
+            data = _user_dict(row)
+            data["password_hash"] = row.password_hash
+            return data
+
+    async def get(self, user_id: str, org_id: str | None = None) -> dict[str, Any] | None:
+        async with self._session_factory() as session:
+            row = await session.get(UserRow, user_id)
+            if row is None or (org_id is not None and row.org_id != org_id):
+                return None
+            return _user_dict(row)
+
+    async def create(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = utcnow()
+        row = UserRow(
+            id=data["id"],
+            password_hash=data["password_hash"],
+            name=data.get("name") or data["id"],
+            role=data.get("role", "user"),
+            title=data.get("title") or ("系统管理员" if data.get("role") == "admin" else "业务岗"),
+            org_id=data.get("org_id", "org-finance"),
+            status=data.get("status", "active"),
+            created_at=utcnow(),
+            updated_at=now,
+        )
+        async with self._session_factory() as session:
+            session.add(row)
+            await session.commit()
+            return _user_dict(row)
+
+    async def save(self, data: dict[str, Any]) -> dict[str, Any]:
+        async with self._session_factory() as session:
+            row = await session.get(UserRow, data["id"])
+            if row is None:
+                row = UserRow(
+                    id=data["id"],
+                    password_hash=data["password_hash"],
+                    name=data.get("name") or data["id"],
+                    role=data.get("role", "user"),
+                    title=data.get("title") or "业务岗",
+                    org_id=data.get("org_id", "org-finance"),
+                    status=data.get("status", "active"),
+                    created_at=utcnow(),
+                )
+                session.add(row)
+            else:
+                if "password_hash" in data:
+                    row.password_hash = data["password_hash"]
+                if "name" in data:
+                    row.name = data["name"]
+                if "role" in data:
+                    row.role = data["role"]
+                if "title" in data:
+                    row.title = data["title"]
+                if "org_id" in data:
+                    row.org_id = data["org_id"]
+                if "status" in data:
+                    row.status = data["status"]
+            row.updated_at = utcnow()
+            await session.commit()
+            return _user_dict(row)
+
+    async def list(self, org_id: str | None = None) -> list[dict[str, Any]]:
+        stmt = select(UserRow)
+        if org_id is not None:
+            stmt = stmt.where(UserRow.org_id == org_id)
+        stmt = stmt.order_by(UserRow.created_at.asc())
+        async with self._session_factory() as session:
+            rows = (await session.scalars(stmt)).all()
+            return [_user_dict(row) for row in rows]
 
 
 class SqlPreferenceRepository:

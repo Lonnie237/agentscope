@@ -17,7 +17,7 @@ from .migrate import (
     upgrade_head,
     upgrade_head_async,
 )
-from .models import FileRecordRow, MemoryEntryRow, UserPreferenceRow
+from .models import FileRecordRow, MemoryEntryRow, UserPreferenceRow, UserRow
 from .runtime import (
     get_workbench_db,
     get_workbench_session_factory,
@@ -29,6 +29,7 @@ __all__ = [
     "FileRecordRow",
     "MemoryEntryRow",
     "UserPreferenceRow",
+    "UserRow",
     "alembic_config",
     "create_session_factory",
     "create_workbench_database",

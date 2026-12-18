@@ -13,7 +13,7 @@ from agentscope.app.storage import RedisStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope.message import UserMsg
 from agentscope_workbench.config import API_PREFIX
-from workbench_test_utils import prepare_workbench_database
+from workbench_test_utils import TEST_PASSWORD, prepare_workbench_database
 
 
 class WorkbenchPhase1Test(IsolatedAsyncioTestCase):
@@ -49,7 +49,7 @@ class WorkbenchPhase1Test(IsolatedAsyncioTestCase):
     def _login(self, user_id: str = "mock-user") -> dict[str, str]:
         res = self.client.post(
             f"{API_PREFIX}/auth/login",
-            json={"userId": user_id},
+            json={"userId": user_id, "password": TEST_PASSWORD},
         )
         self.assertEqual(res.status_code, 200, res.text)
         return {"Authorization": f"Bearer {res.json()['access_token']}"}

@@ -27,6 +27,7 @@ upgrade_head()
 
 redis_host = os.getenv("REDIS_HOST", "localhost")
 redis_port = int(os.getenv("REDIS_PORT", "6379"))
+redis_db = int(os.getenv("REDIS_DB", "0"))
 storage = AsyncSQLAlchemyStorage(
     get_agentscope_database_url(),
     auto_migrate=True,
@@ -34,7 +35,7 @@ storage = AsyncSQLAlchemyStorage(
 
 app = create_app(
     storage=storage,
-    message_bus=RedisMessageBus(host=redis_host, port=redis_port),
+    message_bus=RedisMessageBus(host=redis_host, port=redis_port, db=redis_db),
     workspace_manager=LocalWorkspaceManager(str(paths.agentscope_workspaces)),
     knowledge_base_manager=CollectionPerKbManager(
         storage=storage,
