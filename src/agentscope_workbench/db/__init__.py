@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Workbench database package: models, engine, and Alembic migrations."""
-from . import gauss_dialect  # noqa: F401  (registers postgresql+gauss_psycopg)
+"""Workbench 数据层包：ORM 模型、异步引擎、Alembic 迁移与进程级运行时。
+
+导入本包时会注册 Gauss/达梦方言兼容 shim（gauss_dialect / dm_dialect），
+保证上层使用统一 SQLAlchemy 异步接口。
+"""
+from . import gauss_dialect  # noqa: F401  导入即注册 postgresql+gauss_psycopg 方言
 from .dm_dialect import patch_dm_async_dialect
 from .base import Base, utcnow
 
+# 尝试应用达梦 dmSQLAlchemy 异步方言兼容补丁（未安装驱动时安全跳过）
 patch_dm_async_dialect()
 from .engine import (
     create_session_factory,

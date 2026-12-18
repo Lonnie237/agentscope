@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Static Workbench API service catalog.
+"""静态 Workbench API 服务目录（管理员只读 API 目录接口的数据源）。
 
-This is the source of truth for the read-only admin API catalog endpoint.
+各服务条目记录 id、名称、归属（owned/adapter/external）、provider、
+契约版本、阶段状态与端点列表；新增域时同步在此登记。
 """
 from .adapters.agentscope import upstream_version
 from .config import API_VERSION
@@ -79,6 +80,9 @@ API_SERVICES: tuple[dict, ...] = (
         "status": "rag-4",
         "endpoints": [
             "/wb/v1/knowledge_bases/*",
+            "/wb/v1/knowledge_bases/{id}/shares",
+            "/wb/v1/admin/knowledge-bases/{id}/publish",
+            "/wb/v1/admin/knowledge-bases/{id}/unpublish",
             "/wb/v1/rag/status",
         ],
     },
@@ -95,7 +99,7 @@ API_SERVICES: tuple[dict, ...] = (
 
 
 def get_api_catalog() -> dict:
-    """Return the catalog payload with current upstream baseline."""
+    """返回带当前上游版本的 API 目录载荷（深拷贝条目，避免调用方修改常量）。"""
     return {
         "api_version": API_VERSION,
         "upstream_version": upstream_version(),

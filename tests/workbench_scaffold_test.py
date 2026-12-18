@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Workbench BFF scaffold: routes, manifest and data layout."""
+"""Workbench BFF 脚手架测试：路由、API 目录与数据目录布局。"""
 import tempfile
 from typing import Any
 from unittest import IsolatedAsyncioTestCase

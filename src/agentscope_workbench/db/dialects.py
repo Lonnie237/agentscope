@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Database dialect profile and preflight checks for compatible databases."""
+"""数据库方言画像与预检（不真正连库，仅检查 SQLAlchemy 方言与驱动可用性）。"""
 from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 
 from ..db_url import normalize_database_url
 
+# URL scheme 分类：SQLite / PostgreSQL 兼容（含 Gauss）/ 达梦
 _SQLITE_SCHEMES = {"sqlite"}
 _POSTGRES_SCHEMES = {
     "postgres",
@@ -18,7 +19,7 @@ _DM_SCHEMES = {"dm", "dm8", "dameng"}
 
 
 def detect_database_vendor(url: str) -> str:
-    """Detect the logical database family from the original URL scheme."""
+    """根据原始 URL scheme 判断逻辑数据库家族（sqlite/postgresql/gauss/dm）。"""
     scheme = urlsplit(url).scheme or ""
     base = scheme.split("+", 1)[0].lower()
     if base in _SQLITE_SCHEMES:
@@ -31,15 +32,15 @@ def detect_database_vendor(url: str) -> str:
 
 
 def database_profile(url: str) -> dict:
-    """Return normalized URL, vendor, dialect driver and async capability.
+    """返回归一化 URL、厂商、方言类、驱动可用性与异步能力。
 
-    Does not connect to the database; only inspects SQLAlchemy dialect and
-    DBAPI availability so CI/target deployments can fail fast with a clear
-    hint before running migrations.
+    不建立真实连接，只检查 SQLAlchemy 方言类能否加载以及 DBAPI 是否可导入，
+    便于部署预检在跑迁移前快速报出驱动/方言缺口。
     """
     normalized = normalize_database_url(url)
     vendor = detect_database_vendor(url)
     try:
+        # 展示用 URL 隐藏密码，避免日志/终端泄露凭据
         display_url = make_url(normalized).render_as_string(hide_password=True)
     except Exception:
         display_url = normalized
@@ -70,6 +71,7 @@ def database_profile(url: str) -> dict:
         dbapi_ok = False
         dbapi_detail = f"{type(exc).__name__}: {exc}"
 
+    # 预检状态优先级：驱动缺失 > 仅同步方言 > 可用
     if not dbapi_ok:
         status = "missing_driver"
     elif not is_async:
@@ -89,7 +91,7 @@ def database_profile(url: str) -> dict:
 
 
 def preflight_error_hint(profile: dict) -> str:
-    """Human-readable remediation hint for a non-ok dialect profile."""
+    """根据预检状态给出可操作的中文修复提示。"""
     status = profile.get("status")
     if status == "missing_driver":
         driver = profile.get("drivername", "")

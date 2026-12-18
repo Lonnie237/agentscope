@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Programmatic Alembic runner for the Workbench database."""
+"""Workbench 数据库的程序化 Alembic 迁移入口（同步与异步封装）。"""
 import asyncio
 from pathlib import Path
 
@@ -11,7 +11,7 @@ from ..db_url import normalize_database_url
 
 
 def alembic_config(url: str | None = None) -> Config:
-    """Build an Alembic config pointed at the packaged Workbench migrations."""
+    """构建指向打包内迁移脚本的 Alembic 配置（隐藏密码转义 %）。"""
     resolved = normalize_database_url(url or get_database_url())
     alembic_dir = Path(__file__).resolve().parent
     cfg = Config(str(alembic_dir / "alembic.ini"))
@@ -21,20 +21,20 @@ def alembic_config(url: str | None = None) -> Config:
 
 
 def upgrade_head(url: str | None = None) -> None:
-    """Apply all Workbench migrations up to head."""
+    """把 Workbench 迁移升级到最新版本。"""
     command.upgrade(alembic_config(url), "head")
 
 
 def downgrade_base(url: str | None = None) -> None:
-    """Revert all Workbench migrations."""
+    """回滚全部 Workbench 迁移到 base。"""
     command.downgrade(alembic_config(url), "base")
 
 
 async def upgrade_head_async(url: str | None = None) -> None:
-    """Apply migrations from inside an already-running asyncio loop."""
+    """在已运行的事件循环内升级（转线程执行，避免嵌套 loop）。"""
     await asyncio.to_thread(upgrade_head, url)
 
 
 async def downgrade_base_async(url: str | None = None) -> None:
-    """Revert migrations from inside an already-running asyncio loop."""
+    """在已运行的事件循环内回滚（转线程执行）。"""
     await asyncio.to_thread(downgrade_base, url)

@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""SQLAlchemy implementations of Workbench repository ports."""
+"""Workbench 仓储端口的 SQLAlchemy 实现（用户、偏好、记忆、文件元数据）。
+
+约定：
+- 所有 ORM 行离开会话前都转换为普通 dict（时间统一转为 UTC ISO 字符串）；
+- 每次操作使用独立 AsyncSession，写操作显式 commit；
+- 查询统一带 org_id + owner_id 过滤，防止跨组织/跨用户数据泄露。
+"""
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -12,6 +18,7 @@ from ..db.models import FileRecordRow, MemoryEntryRow, UserPreferenceRow, UserRo
 
 
 def _iso(value: datetime | None) -> str | None:
+    """把数据库时间统一转为带 Z 的 UTC ISO 字符串。"""
     if value is None:
         return None
     if value.tzinfo is None:
@@ -20,6 +27,7 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _dt(value: datetime | str | None, default: datetime | None = None) -> datetime | None:
+    """把 ISO 字符串/时间对象解析为 datetime；None 时回退默认值。"""
     if value is None:
         return default
     if isinstance(value, datetime):
@@ -28,6 +36,7 @@ def _dt(value: datetime | str | None, default: datetime | None = None) -> dateti
 
 
 def _memory_dict(row: MemoryEntryRow) -> dict[str, Any]:
+    """记忆 ORM 行转公开字典。"""
     return {
         "id": row.id,
         "org_id": row.org_id,
@@ -46,6 +55,7 @@ def _memory_dict(row: MemoryEntryRow) -> dict[str, Any]:
 
 
 def _file_dict(row: FileRecordRow) -> dict[str, Any]:
+    """文件元数据 ORM 行转公开字典。"""
     return {
         "id": row.id,
         "org_id": row.org_id,
@@ -66,6 +76,7 @@ def _file_dict(row: FileRecordRow) -> dict[str, Any]:
 
 
 def _user_dict(row: UserRow) -> dict[str, Any]:
+    """用户 ORM 行转公开字典（不包含 password_hash）。"""
     return {
         "id": row.id,
         "username": row.id,
@@ -80,12 +91,13 @@ def _user_dict(row: UserRow) -> dict[str, Any]:
 
 
 class SqlUserRepository:
-    """SQL implementation for login accounts."""
+    """登录账号的 SQL 仓储。"""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
     async def get_with_password(self, user_id: str) -> dict[str, Any] | None:
+        """仅供认证服务使用：读取包含密码哈希的用户记录。"""
         async with self._session_factory() as session:
             row = await session.get(UserRow, user_id)
             if row is None:
@@ -95,6 +107,7 @@ class SqlUserRepository:
             return data
 
     async def get(self, user_id: str, org_id: str | None = None) -> dict[str, Any] | None:
+        """读取公开用户信息；传入 org_id 时校验组织归属。"""
         async with self._session_factory() as session:
             row = await session.get(UserRow, user_id)
             if row is None or (org_id is not None and row.org_id != org_id):
@@ -102,6 +115,7 @@ class SqlUserRepository:
             return _user_dict(row)
 
     async def create(self, data: dict[str, Any]) -> dict[str, Any]:
+        """创建账号；缺失字段使用默认值（普通用户/默认组织/active）。"""
         now = utcnow()
         row = UserRow(
             id=data["id"],
@@ -120,6 +134,7 @@ class SqlUserRepository:
             return _user_dict(row)
 
     async def save(self, data: dict[str, Any]) -> dict[str, Any]:
+        """按 id 插入或局部更新账号字段（未传字段保持原值）。"""
         async with self._session_factory() as session:
             row = await session.get(UserRow, data["id"])
             if row is None:
@@ -152,6 +167,7 @@ class SqlUserRepository:
             return _user_dict(row)
 
     async def list(self, org_id: str | None = None) -> list[dict[str, Any]]:
+        """按创建时间升序列出用户；可按组织过滤。"""
         stmt = select(UserRow)
         if org_id is not None:
             stmt = stmt.where(UserRow.org_id == org_id)
@@ -162,12 +178,13 @@ class SqlUserRepository:
 
 
 class SqlPreferenceRepository:
-    """SQL implementation of :class:`ports.PreferenceRepository`."""
+    """界面偏好仓储（实现 ports.PreferenceRepository）。"""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
     async def load(self, org_id: str, user_id: str) -> dict[str, str] | None:
+        """按联合主键 (org_id, user_id) 读取 uiMode；不存在返回 None。"""
         async with self._session_factory() as session:
             row = await session.get(UserPreferenceRow, (org_id, user_id))
             return {"uiMode": row.ui_mode} if row is not None else None
@@ -178,6 +195,7 @@ class SqlPreferenceRepository:
         user_id: str,
         prefs: dict[str, str],
     ) -> dict[str, str]:
+        """插入或更新偏好；缺省 uiMode 保持原值（新记录默认 professional）。"""
         async with self._session_factory() as session:
             row = await session.get(UserPreferenceRow, (org_id, user_id))
             if row is None:
@@ -196,7 +214,7 @@ class SqlPreferenceRepository:
 
 
 class SqlMemoryRepository:
-    """SQL implementation of :class:`ports.MemoryRepository`."""
+    """分层记忆仓储（实现 ports.MemoryRepository）。"""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
@@ -208,6 +226,7 @@ class SqlMemoryRepository:
         scope: str | None = None,
         agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
+        """列出未删除记忆（新建在前）；支持按 scope 与员工过滤。"""
         stmt = select(MemoryEntryRow).where(
             MemoryEntryRow.org_id == org_id,
             MemoryEntryRow.owner_id == user_id,
@@ -228,6 +247,7 @@ class SqlMemoryRepository:
         user_id: str,
         data: dict[str, Any],
     ) -> dict[str, Any]:
+        """创建记忆记录；未提供 id 时生成 mem- 前缀 ID。"""
         now = utcnow()
         row = MemoryEntryRow(
             id=data.get("id") or f"mem-{uuid4().hex[:16]}",
@@ -255,6 +275,7 @@ class SqlMemoryRepository:
         user_id: str,
         entry_id: str,
     ) -> dict[str, Any] | None:
+        """按 ID 读取记忆；跨组织/跨用户一律视为不存在。"""
         async with self._session_factory() as session:
             row = await session.get(MemoryEntryRow, entry_id)
             if row is None or row.org_id != org_id or row.owner_id != user_id:
@@ -267,9 +288,11 @@ class SqlMemoryRepository:
         user_id: str,
         record: dict[str, Any],
     ) -> dict[str, Any]:
+        """插入或更新记忆；status=deleted 时写入 deleted_at，恢复 active 时清空。"""
         async with self._session_factory() as session:
             row = await session.get(MemoryEntryRow, record["id"])
             if row is None or row.org_id != org_id or row.owner_id != user_id:
+                # 不存在或归属不匹配：按新记录写入并强制覆盖归属列，避免越权改他人数据
                 row = MemoryEntryRow(
                     id=record["id"],
                     org_id=org_id,
@@ -306,7 +329,7 @@ class SqlMemoryRepository:
 
 
 class SqlFileRepository:
-    """SQL implementation of :class:`ports.FileRepository`."""
+    """文件元数据仓储（实现 ports.FileRepository）。"""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
@@ -317,6 +340,7 @@ class SqlFileRepository:
         user_id: str,
         record: dict[str, Any],
     ) -> dict[str, Any]:
+        """插入或更新文件元数据；归属不匹配时按新记录写入当前调用方名下。"""
         now = utcnow()
         async with self._session_factory() as session:
             row = await session.get(FileRecordRow, record["id"])
@@ -362,6 +386,7 @@ class SqlFileRepository:
         user_id: str,
         file_id: str,
     ) -> dict[str, Any] | None:
+        """按 ID 读取文件元数据；跨组织/跨用户返回 None。"""
         async with self._session_factory() as session:
             row = await session.get(FileRecordRow, file_id)
             if row is None or row.org_id != org_id or row.owner_id != user_id:
@@ -369,6 +394,7 @@ class SqlFileRepository:
             return _file_dict(row)
 
     async def list(self, org_id: str, user_id: str) -> list[dict[str, Any]]:
+        """列出当前用户未删除文件（新建在前）。"""
         stmt = (
             select(FileRecordRow)
             .where(

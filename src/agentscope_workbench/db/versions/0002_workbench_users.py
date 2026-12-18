@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Add Workbench user accounts.
+"""新增 Workbench 用户账号表（用户名/密码哈希/角色/岗位/组织/状态）。
 
 Revision ID: 0002_workbench_users
 Revises: 0001_workbench_initial
@@ -17,6 +17,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    """创建用户表并按 org_id 建索引（管理员按组织列用户）。"""
     op.create_table(
         "wb_users",
         sa.Column("id", sa.String(length=128), nullable=False),
@@ -34,5 +35,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """回滚用户表及索引。"""
     op.drop_index("ix_wb_users_org_id", table_name="wb_users")
     op.drop_table("wb_users")

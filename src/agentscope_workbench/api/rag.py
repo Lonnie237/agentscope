@@ -46,7 +46,7 @@ from agentscope.app.deps import get_current_user_id, get_download_secret
 from ..config import get_rag_settings
 from ..db.runtime import get_workbench_db
 from ..rag.agentscope_provider import AgentScopeRagProvider
-from ..repositories.rag import SqlRagMappingRepository
+from ..repositories.rag import SqlRagMappingRepository, SqlRagShareRepository
 from ..repositories.sql import SqlUserRepository
 from ..security import DEFAULT_ORG_ID, identity_from_headers, verify_token
 
@@ -77,6 +77,10 @@ class WorkbenchKnowledgeBaseView(KnowledgeBaseView):
     provider: str = "agentscope"
     # 前端只读提示需要展示所有者姓名；owner_id 仍只在服务端映射表中保留
     owner: str | None = None
+    # 仅 owner 或管理员可管理归属与用户共享；协作者即使 editable=true 也不能改归属
+    can_manage: bool = False
+    # 是否为知识库所有者（用于区分 owner 与仅具备管理入口的管理员）
+    is_owner: bool = False
 
 
 class WorkbenchListKnowledgeBasesResponse(BaseModel):
@@ -108,6 +112,58 @@ class RagStatusResponse(BaseModel):
     index_worker: bool
     upstream_available: bool
     mappings: RagMappingCounts = Field(default_factory=RagMappingCounts)
+
+
+class KnowledgeBaseShareItem(BaseModel):
+    """单条用户级共享授权（已补充用户姓名与岗位，便于前端展示）。"""
+
+    user_id: str
+    name: str
+    title: str = ""
+    permission: Literal["read", "edit"]
+
+
+class KnowledgeBaseShareCandidate(BaseModel):
+    """可被添加为协作者的同组织用户。"""
+
+    id: str
+    name: str
+    title: str = ""
+
+
+class KnowledgeBaseSharesResponse(BaseModel):
+    """知识库归属与用户共享管理弹窗数据。"""
+
+    knowledge_base_id: str
+    owner_id: str | None = None
+    owner: str | None = None
+    scope: str = "personal"
+    visibility: str = "private"
+    can_manage: bool = False
+    shares: list[KnowledgeBaseShareItem] = Field(default_factory=list)
+    candidates: list[KnowledgeBaseShareCandidate] = Field(default_factory=list)
+
+
+class SaveKnowledgeBaseShareRequest(BaseModel):
+    """新增或调整用户级共享授权请求。"""
+
+    user_id: str = Field(min_length=1, description="被授权用户 ID")
+    permission: Literal["read", "edit"] = "read"
+
+
+class AdminKnowledgeBaseAccessResponse(BaseModel):
+    """管理员组织级发布/下架后的归属可见性结果。"""
+
+    knowledge_base_id: str
+    owner_id: str
+    scope: str
+    visibility: str
+
+
+async def _is_admin(db, user_id: str) -> bool:
+    """以账号表 role 为准判断管理员身份（避免只信任请求头）。"""
+    user = await SqlUserRepository(db).get(user_id)
+    return bool(user and user.get("role") == "admin")
 
 
 async def get_rag_provider(request: Request) -> AgentScopeRagProvider:
@@ -156,12 +212,16 @@ async def _enrich_view(
     *,
     org_id: str,
     owner: str | None = None,
+    can_manage: bool = False,
+    is_owner: bool = False,
 ) -> WorkbenchKnowledgeBaseView:
     """把 Workbench 归属映射合并进上游知识库视图；老数据无映射时按私有资源兜底。"""
     data = view.model_dump()
     # 上游模型把 owner_id 设为 exclude=True，这里校验子类模型时必须显式补回
     data["owner_id"] = mapping["owner_id"] if mapping else view.owner_id
     data["owner"] = owner
+    data["can_manage"] = can_manage
+    data["is_owner"] = is_owner
     if mapping:
         data.update(
             {
@@ -276,6 +336,7 @@ async def list_knowledge_bases(
     repo = SqlRagMappingRepository(db)
     org_id = await _caller_org(request, user_id, db)
     users = SqlUserRepository(db)
+    admin = await _is_admin(db, user_id)
     enriched = []
     for view in views:
         mapping = await repo.get_kb(view.id)
@@ -287,6 +348,9 @@ async def list_knowledge_bases(
                 mapping,
                 org_id=org_id,
                 owner=(owner_record or {}).get("name") or owner_id,
+                # 仅 owner 或管理员可进入归属/共享管理；协作者只隐藏“共享”入口
+                can_manage=(owner_id == user_id or admin),
+                is_owner=(owner_id == user_id),
             )
         )
     return WorkbenchListKnowledgeBasesResponse(
@@ -310,11 +374,20 @@ async def update_knowledge_base(
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
     db=Depends(get_workbench_db),
 ) -> WorkbenchKnowledgeBaseView:
-    """更新名称/描述与 scope/visibility；只有 owner 可以修改归属可见性。"""
+    """更新知识库信息与归属可见性。
+
+    权限分层：
+    - owner / 管理员可改名称、描述以及 scope/visibility；
+    - 被授予 edit 权限的协作者只能改名称、描述（上游 provider 校验编辑权）；
+    - 只读共享成员由上游 provider 返回 403。
+    """
     repo = SqlRagMappingRepository(db)
     mapping = await repo.get_kb(knowledge_base_id)
-    # 同组织只读共享成员不允许调整归属；上游 provider 仍会再次校验编辑权
-    if mapping is not None and mapping["owner_id"] != user_id:
+    admin = await _is_admin(db, user_id)
+    is_owner = mapping is None or mapping["owner_id"] == user_id
+    wants_access_change = body.scope is not None or body.visibility is not None
+    # 协作者不能改归属/可见性，也不能借 PATCH 越权；仅允许修改元数据
+    if not is_owner and not admin and wants_access_change:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="knowledge_base_owner_required",
@@ -323,7 +396,8 @@ async def update_knowledge_base(
     current_visibility = mapping["visibility"] if mapping else "private"
     next_scope = body.scope or current_scope
     next_visibility = body.visibility or current_visibility
-    _validate_access(next_scope, next_visibility)
+    if is_owner or admin:
+        _validate_access(next_scope, next_visibility)
 
     record = await provider.update_knowledge_base(
         user_id=user_id,
@@ -345,18 +419,18 @@ async def update_knowledge_base(
                 "status": "active",
             }
         )
-    else:
+    elif is_owner or admin:
         mapping = await repo.update_kb(
             knowledge_base_id,
             scope=next_scope,
             visibility=next_visibility,
         ) or mapping
-    # 文档归属跟随所属知识库同步变化，避免 KB 与文档映射权限不一致
-    await repo.update_docs_access(
-        knowledge_base_id,
-        scope=next_scope,
-        visibility=next_visibility,
-    )
+        # 文档归属跟随所属知识库同步变化，避免 KB 与文档映射权限不一致
+        await repo.update_docs_access(
+            knowledge_base_id,
+            scope=next_scope,
+            visibility=next_visibility,
+        )
 
     views, _ = await provider.list_knowledge_base_views(
         user_id,
@@ -371,6 +445,8 @@ async def update_knowledge_base(
         mapping,
         org_id=mapping["org_id"],
         owner=(owner_record or {}).get("name") or mapping["owner_id"],
+        can_manage=(mapping["owner_id"] == user_id or admin),
+        is_owner=(mapping["owner_id"] == user_id),
     )
 
 
@@ -385,12 +461,306 @@ async def delete_knowledge_base(
     provider: AgentScopeRagProvider = Depends(get_rag_provider),
     db=Depends(get_workbench_db),
 ) -> None:
-    """先让 provider 删除向量/记录/blob，成功后再清理 Workbench 映射（含文档映射级联）。"""
+    """仅 owner 可删除知识库；先删上游资源，成功后级联清理归属映射、共享与文档映射。"""
+    repo = SqlRagMappingRepository(db)
+    mapping = await repo.get_kb(knowledge_base_id)
+    if mapping is not None and mapping["owner_id"] != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="knowledge_base_owner_required",
+        )
     await provider.delete_knowledge_base(
         user_id=user_id,
         knowledge_base_id=knowledge_base_id,
     )
-    await SqlRagMappingRepository(db).delete_kb(knowledge_base_id)
+    await repo.delete_kb(knowledge_base_id)
+
+
+async def _load_manageable_mapping(
+    provider: AgentScopeRagProvider,
+    repo: SqlRagMappingRepository,
+    request: Request,
+    db,
+    *,
+    knowledge_base_id: str,
+    user_id: str,
+    admin: bool,
+) -> dict:
+    """读取归属映射并校验共享管理权限；老 KB 无映射时由 owner 首次访问补建。"""
+    mapping = await repo.get_kb(knowledge_base_id)
+    if mapping is None:
+        views, _ = await provider.list_knowledge_base_views(
+            user_id,
+            knowledge_base_id=knowledge_base_id,
+        )
+        if not views:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="knowledge_base_not_found",
+            )
+        mapping = await repo.upsert_kb(
+            {
+                "id": knowledge_base_id,
+                "provider": provider.name,
+                "provider_ref": knowledge_base_id,
+                "org_id": await _caller_org(request, user_id, db),
+                "owner_id": user_id,
+                "scope": "personal",
+                "visibility": "private",
+                "status": "active",
+            }
+        )
+    if mapping["owner_id"] != user_id and not admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="knowledge_base_owner_required",
+        )
+    return mapping
+
+
+async def _shares_payload(
+    db,
+    mapping: dict,
+    *,
+    viewer_id: str,
+    admin: bool,
+) -> KnowledgeBaseSharesResponse:
+    """组装共享管理弹窗数据：当前协作者 + 可添加的同组织候选用户。"""
+    users_repo = SqlUserRepository(db)
+    shares_repo = SqlRagShareRepository(db)
+    share_rows = await shares_repo.list_for_kb(mapping["id"])
+    shared_ids = {row["subject_id"] for row in share_rows}
+    shares: list[KnowledgeBaseShareItem] = []
+    for row in share_rows:
+        user = await users_repo.get(row["subject_id"])
+        shares.append(
+            KnowledgeBaseShareItem(
+                user_id=row["subject_id"],
+                name=(user or {}).get("name") or row["subject_id"],
+                title=(user or {}).get("title") or "",
+                permission=row["permission"],
+            )
+        )
+    candidates: list[KnowledgeBaseShareCandidate] = []
+    for user in await users_repo.list(org_id=mapping["org_id"]):
+        if user.get("status") != "active":
+            continue
+        # 不能共享给 owner 自己，也不重复列出已有协作者
+        if user["id"] == mapping["owner_id"] or user["id"] in shared_ids:
+            continue
+        candidates.append(
+            KnowledgeBaseShareCandidate(
+                id=user["id"],
+                name=user.get("name") or user["id"],
+                title=user.get("title") or "",
+            )
+        )
+    owner_user = await users_repo.get(mapping["owner_id"])
+    return KnowledgeBaseSharesResponse(
+        knowledge_base_id=mapping["id"],
+        owner_id=mapping["owner_id"],
+        owner=(owner_user or {}).get("name") or mapping["owner_id"],
+        scope=mapping["scope"],
+        visibility=mapping["visibility"],
+        can_manage=(mapping["owner_id"] == viewer_id or admin),
+        shares=shares,
+        candidates=candidates,
+    )
+
+
+async def _require_admin(db, user_id: str) -> None:
+    """管理员接口统一门禁：非管理员返回 403 admin_required。"""
+    if not await _is_admin(db, user_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="admin_required",
+        )
+
+
+@rag_router.get(
+    "/knowledge_bases/{knowledge_base_id}/shares",
+    response_model=KnowledgeBaseSharesResponse,
+    summary="查看知识库归属与用户共享设置（owner/管理员）",
+)
+async def list_knowledge_base_shares(
+    request: Request,
+    knowledge_base_id: str = Path(description="知识库 ID"),
+    user_id: str = Depends(get_current_user_id),
+    provider: AgentScopeRagProvider = Depends(get_rag_provider),
+    db=Depends(get_workbench_db),
+) -> KnowledgeBaseSharesResponse:
+    """返回知识库当前归属可见性、协作者列表与同组织候选用户。"""
+    admin = await _is_admin(db, user_id)
+    repo = SqlRagMappingRepository(db)
+    mapping = await _load_manageable_mapping(
+        provider,
+        repo,
+        request,
+        db,
+        knowledge_base_id=knowledge_base_id,
+        user_id=user_id,
+        admin=admin,
+    )
+    return await _shares_payload(db, mapping, viewer_id=user_id, admin=admin)
+
+
+@rag_router.post(
+    "/knowledge_bases/{knowledge_base_id}/shares",
+    response_model=KnowledgeBaseSharesResponse,
+    summary="新增/调整用户级共享授权（owner/管理员）",
+)
+async def save_knowledge_base_share(
+    request: Request,
+    body: SaveKnowledgeBaseShareRequest,
+    knowledge_base_id: str = Path(description="知识库 ID"),
+    user_id: str = Depends(get_current_user_id),
+    provider: AgentScopeRagProvider = Depends(get_rag_provider),
+    db=Depends(get_workbench_db),
+) -> KnowledgeBaseSharesResponse:
+    """把同组织用户加入协作者（read 只读 / edit 可读写文档与元数据）。"""
+    admin = await _is_admin(db, user_id)
+    repo = SqlRagMappingRepository(db)
+    mapping = await _load_manageable_mapping(
+        provider,
+        repo,
+        request,
+        db,
+        knowledge_base_id=knowledge_base_id,
+        user_id=user_id,
+        admin=admin,
+    )
+    target = await SqlUserRepository(db).get(body.user_id)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="user_not_found",
+        )
+    if target.get("status") != "active":
+        raise HTTPException(
+            status_code=422,
+            detail="user_disabled",
+        )
+    if target["id"] == mapping["owner_id"]:
+        raise HTTPException(
+            status_code=422,
+            detail="cannot_share_with_owner",
+        )
+    # 当前只允许同组织内共享，跨组织授权直接拒绝
+    if target.get("org_id") != mapping["org_id"]:
+        raise HTTPException(
+            status_code=422,
+            detail="cross_org_share_not_allowed",
+        )
+    await SqlRagShareRepository(db).upsert_share(
+        knowledge_base_id=knowledge_base_id,
+        subject_id=body.user_id,
+        permission=body.permission,
+        created_by=user_id,
+    )
+    return await _shares_payload(db, mapping, viewer_id=user_id, admin=admin)
+
+
+@rag_router.delete(
+    "/knowledge_bases/{knowledge_base_id}/shares/{share_user_id}",
+    response_model=KnowledgeBaseSharesResponse,
+    summary="撤销用户级共享授权（owner/管理员）",
+)
+async def revoke_knowledge_base_share(
+    request: Request,
+    knowledge_base_id: str = Path(description="知识库 ID"),
+    share_user_id: str = Path(description="被撤销授权的用户 ID"),
+    user_id: str = Depends(get_current_user_id),
+    provider: AgentScopeRagProvider = Depends(get_rag_provider),
+    db=Depends(get_workbench_db),
+) -> KnowledgeBaseSharesResponse:
+    """删除共享授权并返回更新后的协作者列表。"""
+    admin = await _is_admin(db, user_id)
+    repo = SqlRagMappingRepository(db)
+    mapping = await _load_manageable_mapping(
+        provider,
+        repo,
+        request,
+        db,
+        knowledge_base_id=knowledge_base_id,
+        user_id=user_id,
+        admin=admin,
+    )
+    deleted = await SqlRagShareRepository(db).delete_share(
+        knowledge_base_id=knowledge_base_id,
+        subject_id=share_user_id,
+    )
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="share_not_found",
+        )
+    return await _shares_payload(db, mapping, viewer_id=user_id, admin=admin)
+
+
+@rag_router.post(
+    "/admin/knowledge-bases/{knowledge_base_id}/publish",
+    response_model=AdminKnowledgeBaseAccessResponse,
+    summary="管理员发布知识库为组织级只读资源",
+)
+async def admin_publish_knowledge_base(
+    knowledge_base_id: str = Path(description="知识库 ID"),
+    user_id: str = Depends(get_current_user_id),
+    db=Depends(get_workbench_db),
+) -> AdminKnowledgeBaseAccessResponse:
+    """管理员发布：设置 scope=org、visibility=org，并同步其文档归属。"""
+    await _require_admin(db, user_id)
+    repo = SqlRagMappingRepository(db)
+    mapping = await repo.get_kb(knowledge_base_id)
+    if mapping is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="knowledge_base_not_found",
+        )
+    updated = await repo.update_kb(
+        knowledge_base_id,
+        scope="org",
+        visibility="org",
+    ) or mapping
+    await repo.update_docs_access(knowledge_base_id, scope="org", visibility="org")
+    return AdminKnowledgeBaseAccessResponse(
+        knowledge_base_id=knowledge_base_id,
+        owner_id=updated["owner_id"],
+        scope=updated["scope"],
+        visibility=updated["visibility"],
+    )
+
+
+@rag_router.post(
+    "/admin/knowledge-bases/{knowledge_base_id}/unpublish",
+    response_model=AdminKnowledgeBaseAccessResponse,
+    summary="管理员下架知识库，恢复为个人私有",
+)
+async def admin_unpublish_knowledge_base(
+    knowledge_base_id: str = Path(description="知识库 ID"),
+    user_id: str = Depends(get_current_user_id),
+    db=Depends(get_workbench_db),
+) -> AdminKnowledgeBaseAccessResponse:
+    """管理员下架：恢复 scope=personal、visibility=private，并同步其文档归属。"""
+    await _require_admin(db, user_id)
+    repo = SqlRagMappingRepository(db)
+    mapping = await repo.get_kb(knowledge_base_id)
+    if mapping is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="knowledge_base_not_found",
+        )
+    updated = await repo.update_kb(
+        knowledge_base_id,
+        scope="personal",
+        visibility="private",
+    ) or mapping
+    await repo.update_docs_access(knowledge_base_id, scope="personal", visibility="private")
+    return AdminKnowledgeBaseAccessResponse(
+        knowledge_base_id=knowledge_base_id,
+        owner_id=updated["owner_id"],
+        scope=updated["scope"],
+        visibility=updated["visibility"],
+    )
 
 
 @rag_router.post(

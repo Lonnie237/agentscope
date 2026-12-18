@@ -131,10 +131,10 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
         self.clients.append(cm)
         return client
 
-    def _login(self, client: TestClient, username: str) -> dict[str, str]:
+    def _login(self, client: TestClient, username: str, password: str = TEST_PASSWORD) -> dict[str, str]:
         res = client.post(
             f"{API_PREFIX}/auth/login",
-            json={"username": username, "password": TEST_PASSWORD},
+            json={"username": username, "password": password},
         )
         self.assertEqual(res.status_code, 200, res.text)
         return {"Authorization": f"Bearer {res.json()['access_token']}"}
@@ -426,6 +426,239 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
         )
         blob_files = [path for path in Path(rag_status["blob_dir"]).rglob("*") if path.is_file()]
         self.assertEqual(blob_files, [])
+
+    def test_knowledge_base_share_permissions_and_admin_publish(self) -> None:
+        """第 4 项：用户级共享 read/edit、归属管理权限与管理员发布/下架。"""
+        client = self._open_app()
+        alice = self._login(client, "alice")
+        bob = self._login(client, "bob")
+        carol = self._login(client, "user-li")
+        admin = self._login(client, "admin", "Admin@123456")
+        cred = self._create_credential(client, alice)
+        kb_id = self._create_kb(client, alice, cred)
+        db = sqlite3.connect(Path(self.workdir) / "workbench.db")
+        self.addCleanup(db.close)
+
+        # owner 查看共享设置：无协作者，候选用户包含同组织成员但不含 owner
+        shares = client.get(f"{API_PREFIX}/knowledge_bases/{kb_id}/shares", headers=alice)
+        self.assertEqual(shares.status_code, 200, shares.text)
+        body = shares.json()
+        self.assertTrue(body["can_manage"])
+        self.assertEqual(body["scope"], "personal")
+        self.assertEqual(body["visibility"], "private")
+        self.assertEqual(body["shares"], [])
+        candidate_ids = [item["id"] for item in body["candidates"]]
+        self.assertIn("bob", candidate_ids)
+        self.assertNotIn("alice", candidate_ids)
+
+        # 非 owner 不能访问共享管理
+        denied = client.get(f"{API_PREFIX}/knowledge_bases/{kb_id}/shares", headers=bob)
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(denied.json()["detail"], "knowledge_base_owner_required")
+
+        # 参数与归属校验
+        self.assertEqual(
+            client.post(
+                f"{API_PREFIX}/knowledge_bases/{kb_id}/shares",
+                headers=alice,
+                json={"user_id": "alice", "permission": "read"},
+            ).status_code,
+            422,
+        )
+        self.assertEqual(
+            client.post(
+                f"{API_PREFIX}/knowledge_bases/{kb_id}/shares",
+                headers=alice,
+                json={"user_id": "missing-user", "permission": "read"},
+            ).status_code,
+            404,
+        )
+        db.execute("update wb_users set org_id='org-other' where id='user-li'")
+        db.commit()
+        cross_org = client.post(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/shares",
+            headers=alice,
+            json={"user_id": "user-li", "permission": "read"},
+        )
+        self.assertEqual(cross_org.status_code, 422, cross_org.text)
+        self.assertEqual(cross_org.json()["detail"], "cross_org_share_not_allowed")
+        db.execute("update wb_users set org_id='org-finance' where id='user-li'")
+        db.commit()
+
+        # 授予 read：可见/可检索/可下载文档，但不能写
+        read_share = client.post(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/shares",
+            headers=alice,
+            json={"user_id": "bob", "permission": "read"},
+        )
+        self.assertEqual(read_share.status_code, 200, read_share.text)
+        self.assertEqual(read_share.json()["shares"][0]["user_id"], "bob")
+        self.assertEqual(read_share.json()["shares"][0]["permission"], "read")
+        bob_kbs = client.get(f"{API_PREFIX}/knowledge_bases/", headers=bob).json()
+        self.assertEqual(bob_kbs["total"], 1)
+        bob_kb = bob_kbs["knowledge_bases"][0]
+        self.assertFalse(bob_kb["editable"])
+        self.assertFalse(bob_kb["can_manage"])
+        self.assertEqual(
+            client.post(
+                f"{API_PREFIX}/knowledge_bases/{kb_id}/documents",
+                headers=bob,
+                files={"file": ("denied.txt", b"no", "text/plain")},
+            ).status_code,
+            403,
+        )
+
+        # 升级为 edit：可上传/删除文档及改名描述，但不能改归属、管理共享或删除 KB
+        edit_share = client.post(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/shares",
+            headers=alice,
+            json={"user_id": "bob", "permission": "edit"},
+        )
+        self.assertEqual(edit_share.status_code, 200, edit_share.text)
+        self.assertEqual(edit_share.json()["shares"][0]["permission"], "edit")
+        bob_kb = client.get(
+            f"{API_PREFIX}/knowledge_bases/",
+            headers=bob,
+            params={"id": kb_id},
+        ).json()["knowledge_bases"][0]
+        self.assertTrue(bob_kb["editable"])
+        self.assertFalse(bob_kb["can_manage"])
+        upload = client.post(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/documents",
+            headers=bob,
+            files={"file": ("collab.txt", b"collab alpha content", "text/plain")},
+        )
+        self.assertEqual(upload.status_code, 201, upload.text)
+        doc_id = upload.json()["document_id"]
+        self._wait_ready(client, bob, kb_id, doc_id)
+        renamed = client.patch(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}",
+            headers=bob,
+            json={"name": "协作者改名", "description": "协作者可编辑描述"},
+        )
+        self.assertEqual(renamed.status_code, 200, renamed.text)
+        self.assertEqual(renamed.json()["name"], "协作者改名")
+        self.assertFalse(renamed.json()["can_manage"])
+        denied_access = client.patch(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}",
+            headers=bob,
+            json={"scope": "org", "visibility": "org"},
+        )
+        self.assertEqual(denied_access.status_code, 403, denied_access.text)
+        self.assertEqual(denied_access.json()["detail"], "knowledge_base_owner_required")
+        self.assertEqual(
+            client.get(f"{API_PREFIX}/knowledge_bases/{kb_id}/shares", headers=bob).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.delete(f"{API_PREFIX}/knowledge_bases/{kb_id}", headers=bob).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.delete(
+                f"{API_PREFIX}/knowledge_bases/{kb_id}/documents/{doc_id}",
+                headers=bob,
+            ).status_code,
+            204,
+        )
+
+        # 管理员发布/下架：未共享的同组织用户获得只读；下架后不可见
+        denied_publish = client.post(
+            f"{API_PREFIX}/admin/knowledge-bases/{kb_id}/publish",
+            headers=bob,
+        )
+        self.assertEqual(denied_publish.status_code, 403, denied_publish.text)
+        self.assertEqual(denied_publish.json()["detail"], "admin_required")
+        published = client.post(
+            f"{API_PREFIX}/admin/knowledge-bases/{kb_id}/publish",
+            headers=admin,
+        )
+        self.assertEqual(published.status_code, 200, published.text)
+        self.assertEqual(
+            (published.json()["scope"], published.json()["visibility"]),
+            ("org", "org"),
+        )
+        carol_kbs = client.get(f"{API_PREFIX}/knowledge_bases/", headers=carol).json()
+        self.assertEqual(carol_kbs["total"], 1)
+        carol_kb = carol_kbs["knowledge_bases"][0]
+        self.assertFalse(carol_kb["editable"])
+        self.assertFalse(carol_kb["can_manage"])
+        self.assertEqual(
+            client.patch(
+                f"{API_PREFIX}/knowledge_bases/{kb_id}",
+                headers=carol,
+                json={"name": "只读不能改"},
+            ).status_code,
+            403,
+        )
+        # 组织只读 + bob 的 edit 授权合并后 bob 仍保持可编辑
+        bob_org_kb = client.get(
+            f"{API_PREFIX}/knowledge_bases/",
+            headers=bob,
+            params={"id": kb_id},
+        ).json()["knowledge_bases"][0]
+        self.assertTrue(bob_org_kb["editable"])
+        self.assertEqual(bob_org_kb["visibility"], "org")
+
+        unpublished = client.post(
+            f"{API_PREFIX}/admin/knowledge-bases/{kb_id}/unpublish",
+            headers=admin,
+        )
+        self.assertEqual(unpublished.status_code, 200, unpublished.text)
+        self.assertEqual(
+            (unpublished.json()["scope"], unpublished.json()["visibility"]),
+            ("personal", "private"),
+        )
+        self.assertEqual(client.get(f"{API_PREFIX}/knowledge_bases/", headers=carol).json()["total"], 0)
+        self.assertTrue(
+            client.get(
+                f"{API_PREFIX}/knowledge_bases/",
+                headers=bob,
+                params={"id": kb_id},
+            ).json()["knowledge_bases"][0]["editable"]
+        )
+
+        # 撤销共享后 bob 不再可见；删除 KB 时共享映射级联清理
+        revoked = client.delete(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/shares/bob",
+            headers=alice,
+        )
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        self.assertEqual(revoked.json()["shares"], [])
+        self.assertEqual(
+            client.get(f"{API_PREFIX}/knowledge_bases/", headers=bob).json()["total"],
+            0,
+        )
+        self.assertEqual(
+            client.delete(
+                f"{API_PREFIX}/knowledge_bases/{kb_id}/shares/bob",
+                headers=alice,
+            ).status_code,
+            404,
+        )
+        client.post(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/shares",
+            headers=alice,
+            json={"user_id": "bob", "permission": "read"},
+        )
+        self.assertEqual(
+            db.execute(
+                "select count(*) from wb_knowledge_base_shares where knowledge_base_id=?",
+                (kb_id,),
+            ).fetchone()[0],
+            1,
+        )
+        self.assertEqual(
+            client.delete(f"{API_PREFIX}/knowledge_bases/{kb_id}", headers=alice).status_code,
+            204,
+        )
+        self.assertEqual(
+            db.execute(
+                "select count(*) from wb_knowledge_base_shares where knowledge_base_id=?",
+                (kb_id,),
+            ).fetchone()[0],
+            0,
+        )
 
     def test_document_delete_cleans_mapping_and_blob(self) -> None:
         """删除单个文档时同步清理文档映射与对应 blob 文件。"""

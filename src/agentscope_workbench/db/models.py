@@ -1,5 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Workbench-owned SQLAlchemy tables (truth store for Workbench domains)."""
+"""Workbench 自有 SQLAlchemy ORM 表定义（各业务域的真相库结构）。
+
+表清单：
+- wb_user_preferences：界面偏好（org + user 联合主键）
+- wb_users：登录账号（密码哈希、角色、岗位、组织、状态）
+- wb_memory_entries：用户级/员工级分层记忆
+- wb_file_records：工作台文件元数据（字节在 FileStore）
+- wb_knowledge_bases / wb_rag_documents：RAG 归属映射
+- wb_knowledge_base_shares：知识库用户级共享授权（read/edit）
+"""
 from datetime import datetime
 
 from sqlalchemy import BigInteger, DateTime, Index, String, Text
@@ -9,7 +18,7 @@ from .base import Base, utcnow
 
 
 class UserPreferenceRow(Base):
-    """User UI preferences (normal/professional)."""
+    """用户界面偏好表（normal/professional 模式）。"""
 
     __tablename__ = "wb_user_preferences"
 
@@ -22,10 +31,11 @@ class UserPreferenceRow(Base):
 
 
 class UserRow(Base):
-    """Login accounts (username/id + PBKDF2 password hash)."""
+    """登录账号表（用户名/ID + PBKDF2 密码哈希 + 角色/组织）。"""
 
     __tablename__ = "wb_users"
 
+    # id 同时作为登录用户名；密码仅保存带盐哈希
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -42,10 +52,11 @@ class UserRow(Base):
 
 
 class MemoryEntryRow(Base):
-    """Layered user/agent memory entries."""
+    """分层记忆表（scope=user/agent，软删通过 status/deleted_at 表达）。"""
 
     __tablename__ = "wb_memory_entries"
     __table_args__ = (
+        # 常用查询：按 org + owner + scope + agent + 状态过滤
         Index(
             "ix_wb_memory_owner_scope",
             "org_id",
@@ -136,8 +147,35 @@ class RagDocumentMappingRow(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class KnowledgeBaseShareRow(Base):
+    """知识库用户级共享授权：给同组织指定用户授予只读（read）或协作编辑（edit）权限。"""
+
+    __tablename__ = "wb_knowledge_base_shares"
+    __table_args__ = (
+        # 访问策略按主体反查授权；共享管理弹窗按知识库列出协作者
+        Index("ix_wb_kb_shares_subject", "subject_type", "subject_id", "status"),
+        Index("ix_wb_kb_shares_kb", "knowledge_base_id", "status"),
+    )
+
+    # 联合主键：一个知识库对同一主体只保留一条授权记录（重复共享走 upsert）
+    knowledge_base_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # 主体类型当前仅支持 user；预留 team 等扩展
+    subject_type: Mapped[str] = mapped_column(String(16), primary_key=True, default="user")
+    subject_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    # permission: read（只读）/ edit（可上传、删除文档及编辑名称描述，不能改归属/删除 KB）
+    permission: Mapped[str] = mapped_column(String(16), nullable=False, default="read")
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
 class FileRecordRow(Base):
-    """Metadata for Workbench-owned files (bytes live in FileStore)."""
+    """工作台文件元数据表（文件字节保存在 FileStore / wb_file_records 之外）。"""
 
     __tablename__ = "wb_file_records"
     __table_args__ = (
@@ -149,6 +187,7 @@ class FileRecordRow(Base):
     owner_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     scope: Mapped[str] = mapped_column(String(16), nullable=False, default="personal")
     visibility: Mapped[str] = mapped_column(String(16), nullable=False, default="private")
+    # 字节层 provider 与对象键（本地目录/后续对象存储共用同一套元数据）
     storage_provider: Mapped[str] = mapped_column(String(32), nullable=False, default="local")
     object_key: Mapped[str] = mapped_column(String(512), nullable=False)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)

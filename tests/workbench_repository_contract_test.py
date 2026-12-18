@@ -27,7 +27,10 @@ from agentscope_workbench.repositories.ports import (
 from agentscope_workbench.repositories.ports import (
     PreferenceRepository as PreferenceRepositoryPort,
 )
-from agentscope_workbench.repositories.rag import SqlRagMappingRepository
+from agentscope_workbench.repositories.rag import (
+    SqlRagMappingRepository,
+    SqlRagShareRepository,
+)
 from agentscope_workbench.repositories.sql import (
     SqlFileRepository,
     SqlMemoryRepository,
@@ -157,6 +160,48 @@ class WorkbenchRepositoryContractTest(IsolatedAsyncioTestCase):
             [row["id"] for row in await rag.list_org_shared(org, exclude_owner_id=alice)],
         )
 
+        # 用户级共享授权契约：read → edit 权限调整，删除 KB 时级联清理
+        share_repo = SqlRagShareRepository(session_factory)
+        share = await share_repo.upsert_share(
+            knowledge_base_id=kb_id,
+            subject_id=bob,
+            permission="read",
+            created_by=alice,
+        )
+        self.assertEqual(share["permission"], "read")
+        updated_share = await share_repo.upsert_share(
+            knowledge_base_id=kb_id,
+            subject_id=bob,
+            permission="edit",
+            created_by=alice,
+        )
+        self.assertEqual(updated_share["permission"], "edit")
+        kb_shares = await share_repo.list_for_kb(kb_id)
+        self.assertEqual(len(kb_shares), 1)
+        self.assertEqual((kb_shares[0]["subject_id"], kb_shares[0]["permission"]), (bob, "edit"))
+        user_shares = await share_repo.list_for_user(bob)
+        self.assertIn(kb_id, [row["knowledge_base_id"] for row in user_shares])
+        self.assertFalse(
+            await share_repo.delete_share(
+                knowledge_base_id=kb_id,
+                subject_id="nobody",
+            )
+        )
+        self.assertTrue(
+            await share_repo.upsert_share(
+                knowledge_base_id=kb_id,
+                subject_id=alice,
+                permission="read",
+                created_by=alice,
+            )
+        )
+        self.assertTrue(
+            await share_repo.delete_share(
+                knowledge_base_id=kb_id,
+                subject_id=alice,
+            )
+        )
+
         doc_id = f"doc-{suffix}"
         doc = await rag.upsert_doc(
             {
@@ -203,6 +248,11 @@ class WorkbenchRepositoryContractTest(IsolatedAsyncioTestCase):
         self.assertFalse(await rag.delete_kb(kb_id))
         self.assertIsNone(await rag.get_kb(kb_id))
         self.assertEqual(await rag.list_docs_for_kb(kb_id), [])
+        self.assertEqual(await share_repo.list_for_kb(kb_id), [])
+        self.assertNotIn(
+            kb_id,
+            [row["knowledge_base_id"] for row in await share_repo.list_for_user(bob)],
+        )
         counts = await rag.counts()
         self.assertGreaterEqual(counts["knowledge_bases"], 0)
         self.assertGreaterEqual(counts["documents"], 0)
@@ -222,6 +272,7 @@ class WorkbenchRepositoryContractTest(IsolatedAsyncioTestCase):
                 "wb_file_records",
                 "wb_knowledge_bases",
                 "wb_rag_documents",
+                "wb_knowledge_base_shares",
             }
             <= tables
         )

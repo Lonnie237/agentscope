@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Workbench Phase 4: local FileStore + metadata repository under /wb/v1/files."""
+"""Workbench Phase 4 测试：本地 FileStore 与 /wb/v1/files 元数据仓储。"""
 import base64
 import os
 import tempfile

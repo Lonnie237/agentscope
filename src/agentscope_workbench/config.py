@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Workbench configuration and data-layout paths."""
+"""Workbench 配置与数据目录布局。
+
+- 所有本地数据默认落在 ``WORKBENCH_DATA_DIR``（缺省 ``05_agentscope/var/workbench``）；
+- 数据库 URL 支持 ``WORKBENCH_DATABASE_URL`` / ``AGENTSCOPE_DATABASE_URL``，
+  并统一经过厂商别名归一化（gauss/dm 兼容）；
+- RAG 域的持久化位置与 provider 开关见 ``RagSettings``。
+"""
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -10,29 +16,34 @@ SERVICE_NAME = "agentscope-workbench"
 API_VERSION = "v1"
 API_PREFIX = f"/wb/{API_VERSION}"
 
+# 默认数据根目录：源码仓库上级的 var/workbench（本地开发用）
 _DEFAULT_DATA_DIR = Path(__file__).resolve().parents[2] / "var" / "workbench"
 
 
 @dataclass(frozen=True)
 class WorkbenchPaths:
-    """Physical storage roots derived from ``WORKBENCH_DATA_DIR``."""
+    """由 ``WORKBENCH_DATA_DIR`` 派生的各类存储根目录。"""
 
     root: Path
 
     @property
     def files(self) -> Path:
+        """工作台自有文件（文件模块）根目录。"""
         return self.root / "files"
 
     @property
     def exports(self) -> Path:
+        """导出产物目录。"""
         return self.root / "exports"
 
     @property
     def agentscope_workspaces(self) -> Path:
+        """AgentScope 工作区目录。"""
         return self.root / "agentscope" / "workspaces"
 
     @property
     def tmp(self) -> Path:
+        """临时文件目录。"""
         return self.root / "tmp"
 
     @property
@@ -51,6 +62,7 @@ class WorkbenchPaths:
         return self.rag / "blobs"
 
     def ensure(self) -> "WorkbenchPaths":
+        """创建全部目录（幂等），返回自身便于链式调用。"""
         for path in (
             self.root,
             self.files,
@@ -66,17 +78,17 @@ class WorkbenchPaths:
 
 
 def get_workbench_paths(data_dir: str | os.PathLike[str] | None = None) -> WorkbenchPaths:
-    """Resolve workbench data roots from an explicit dir or env."""
+    """解析工作台数据根目录：显式参数 > ``WORKBENCH_DATA_DIR`` > 默认目录。"""
     configured = data_dir or os.getenv("WORKBENCH_DATA_DIR")
     root = Path(configured).expanduser() if configured else _DEFAULT_DATA_DIR
     return WorkbenchPaths(root=root.resolve())
 
 
 def get_database_url(data_dir: str | os.PathLike[str] | None = None) -> str:
-    """Resolve the Workbench SQL database URL.
+    """解析 Workbench SQL 数据库 URL。
 
-    ``WORKBENCH_DATABASE_URL`` wins; otherwise a local SQLite database lives
-    under the workbench data root (``var/workbench/workbench.db`` by default).
+    ``WORKBENCH_DATABASE_URL`` 优先；否则使用数据根目录下的本地 SQLite
+    （``var/workbench/workbench.db``），并自动创建目录。
     """
     configured = os.getenv("WORKBENCH_DATABASE_URL", "").strip()
     if configured:
@@ -86,16 +98,15 @@ def get_database_url(data_dir: str | os.PathLike[str] | None = None) -> str:
 
 
 def get_cache_url() -> str:
-    """Resolve the cache/lock backend URL (not a system of record)."""
+    """解析缓存/锁后端 URL（Redis 只作缓存/总线，不是业务真相库）。"""
     return os.getenv("WORKBENCH_CACHE_URL", "redis://localhost:6379/0")
 
 
 def get_agentscope_database_url() -> str:
-    """Resolve the SQL URL for AgentScope core storage.
+    """解析 AgentScope 核心存储的 SQL URL。
 
-    Defaults to the same database as Workbench. Workbench uses its own
-    Alembic version table (``workbench_alembic_version``), so both
-    migration histories can coexist in one physical database.
+    默认复用 Workbench 同一数据库；Workbench 使用独立版本表
+    ``workbench_alembic_version``，因此两套迁移历史可在同一物理库共存。
     """
     configured = os.getenv("AGENTSCOPE_DATABASE_URL", "").strip()
     if configured:

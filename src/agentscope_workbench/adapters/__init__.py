@@ -1,2 +1,2 @@
 # -*- coding: utf-8 -*-
-"""Upstream and external service adapters."""
+"""上游与外部服务适配层（路由白名单挂载、版本读取、上游 schema 隔离）。"""

@@ -1,2 +1,2 @@
 # -*- coding: utf-8 -*-
-"""Workbench-owned application services (to be added per slice)."""
+"""Workbench 自有应用服务包（认证、记忆、文件、消息操作等业务编排）。"""

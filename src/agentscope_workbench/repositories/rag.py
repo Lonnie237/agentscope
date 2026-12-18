@@ -15,7 +15,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..db.base import utcnow
-from ..db.models import KnowledgeBaseMappingRow, RagDocumentMappingRow
+from ..db.models import (
+    KnowledgeBaseMappingRow,
+    KnowledgeBaseShareRow,
+    RagDocumentMappingRow,
+)
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -60,6 +64,20 @@ def _doc_dict(row: RagDocumentMappingRow) -> dict[str, Any]:
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
         "deleted_at": _iso(row.deleted_at),
+    }
+
+
+def _share_dict(row: KnowledgeBaseShareRow) -> dict[str, Any]:
+    """把共享授权 ORM 行转换为普通字典。"""
+    return {
+        "knowledge_base_id": row.knowledge_base_id,
+        "subject_type": row.subject_type,
+        "subject_id": row.subject_id,
+        "permission": row.permission,
+        "created_by": row.created_by,
+        "status": row.status,
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
     }
 
 
@@ -144,7 +162,7 @@ class SqlRagMappingRepository:
             return _kb_dict(row)
 
     async def delete_kb(self, kb_id: str) -> bool:
-        """硬删除知识库映射，并级联删除该 KB 下所有文档映射。"""
+        """硬删除知识库映射，并级联删除该 KB 下所有文档映射与用户级共享授权。"""
         async with self._session_factory() as session:
             row = await session.get(KnowledgeBaseMappingRow, kb_id)
             if row is None:
@@ -153,6 +171,12 @@ class SqlRagMappingRepository:
             await session.execute(
                 delete(RagDocumentMappingRow).where(
                     RagDocumentMappingRow.knowledge_base_id == kb_id
+                )
+            )
+            # 知识库删除后用户级共享授权一并清理，避免留下指向不存在 KB 的授权
+            await session.execute(
+                delete(KnowledgeBaseShareRow).where(
+                    KnowledgeBaseShareRow.knowledge_base_id == kb_id
                 )
             )
             await session.delete(row)
@@ -252,3 +276,91 @@ class SqlRagMappingRepository:
                 select(func.count()).select_from(RagDocumentMappingRow)
             )
         return {"knowledge_bases": int(kb_total or 0), "documents": int(doc_total or 0)}
+
+
+class SqlRagShareRepository:
+    """知识库用户级共享授权仓储（owner 管理协作者，策略读取授权）。"""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def upsert_share(
+        self,
+        *,
+        knowledge_base_id: str,
+        subject_id: str,
+        permission: str,
+        created_by: str,
+        subject_type: str = "user",
+    ) -> dict[str, Any]:
+        """新增或调整某个用户对知识库的权限（read/edit）。"""
+        now = utcnow()
+        key = (knowledge_base_id, subject_type, subject_id)
+        async with self._session_factory() as session:
+            row = await session.get(KnowledgeBaseShareRow, key)
+            if row is None:
+                row = KnowledgeBaseShareRow(
+                    knowledge_base_id=knowledge_base_id,
+                    subject_type=subject_type,
+                    subject_id=subject_id,
+                    permission=permission,
+                    created_by=created_by,
+                    status="active",
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.permission = permission
+                row.status = "active"
+                row.updated_at = now
+            await session.commit()
+            return _share_dict(row)
+
+    async def list_for_kb(
+        self,
+        knowledge_base_id: str,
+        *,
+        subject_type: str = "user",
+    ) -> list[dict[str, Any]]:
+        """列出某个知识库下的有效共享授权（供 owner 管理弹窗使用）。"""
+        stmt = (
+            select(KnowledgeBaseShareRow)
+            .where(
+                KnowledgeBaseShareRow.knowledge_base_id == knowledge_base_id,
+                KnowledgeBaseShareRow.subject_type == subject_type,
+                KnowledgeBaseShareRow.status == "active",
+            )
+            .order_by(KnowledgeBaseShareRow.created_at.asc())
+        )
+        async with self._session_factory() as session:
+            rows = (await session.scalars(stmt)).all()
+            return [_share_dict(row) for row in rows]
+
+    async def list_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        """按用户反查其被授予的全部有效知识库权限（访问策略调用）。"""
+        stmt = select(KnowledgeBaseShareRow).where(
+            KnowledgeBaseShareRow.subject_type == "user",
+            KnowledgeBaseShareRow.subject_id == user_id,
+            KnowledgeBaseShareRow.status == "active",
+        )
+        async with self._session_factory() as session:
+            rows = (await session.scalars(stmt)).all()
+            return [_share_dict(row) for row in rows]
+
+    async def delete_share(
+        self,
+        *,
+        knowledge_base_id: str,
+        subject_id: str,
+        subject_type: str = "user",
+    ) -> bool:
+        """撤销共享授权；不存在返回 False。"""
+        key = (knowledge_base_id, subject_type, subject_id)
+        async with self._session_factory() as session:
+            row = await session.get(KnowledgeBaseShareRow, key)
+            if row is None:
+                return False
+            await session.delete(row)
+            await session.commit()
+            return True

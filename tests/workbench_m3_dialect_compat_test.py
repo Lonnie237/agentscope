@@ -120,6 +120,7 @@ class WorkbenchM3DialectCompatTest(IsolatedAsyncioTestCase):
                 self.assertIn("CREATE TABLE wb_file_records", sql)
                 self.assertIn("CREATE TABLE wb_knowledge_bases", sql)
                 self.assertIn("CREATE TABLE wb_rag_documents", sql)
+                self.assertIn("CREATE TABLE wb_knowledge_base_shares", sql)
 
     async def test_sqlite_migration_still_works_after_version_table_change(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -139,3 +140,4 @@ class WorkbenchM3DialectCompatTest(IsolatedAsyncioTestCase):
         self.assertIn("wb_memory_entries", tables)
         self.assertIn("wb_knowledge_bases", tables)
         self.assertIn("wb_rag_documents", tables)
+        self.assertIn("wb_knowledge_base_shares", tables)

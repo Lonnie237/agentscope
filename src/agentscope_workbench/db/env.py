@@ -1,5 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Alembic environment for Workbench-owned tables."""
+"""Workbench 自有表的 Alembic 运行环境配置。
+
+关键点：
+- 使用独立版本表 ``workbench_alembic_version``，与上游 AgentScope 的
+  ``alembic_version`` 共存于同一物理库；
+- SQLite 启用 ``render_as_batch`` 以支持后续 ALTER 类迁移；
+- 未在配置里显式提供 URL 时回退读取 ``WORKBENCH_DATABASE_URL``。
+"""
 import asyncio
 import os
 
@@ -13,6 +20,7 @@ from agentscope_workbench.db_url import normalize_database_url
 
 config = context.config
 
+# 环境变量兜底：URL 中的 % 需转义为 %% 以适配 ConfigParser 插值
 url_from_env = os.getenv("WORKBENCH_DATABASE_URL")
 if url_from_env and not config.get_main_option("sqlalchemy.url"):
     config.set_main_option(
@@ -24,6 +32,7 @@ target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
+    """离线模式：只根据 URL 生成/执行 SQL，不建立数据库连接。"""
     url = config.get_main_option("sqlalchemy.url")
     context.configure(
         url=url,
@@ -38,6 +47,7 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
+    """在线模式同步回调：在已建立的异步连接上执行迁移。"""
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
@@ -49,6 +59,7 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_migrations_online() -> None:
+    """在线模式：创建异步引擎并在线程桥接中运行迁移。"""
     connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",

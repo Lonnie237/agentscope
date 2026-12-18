@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Initial Workbench-owned schema.
+"""Workbench 初始自有表结构：偏好、分层记忆、文件元数据。
 
 Revision ID: 0001_workbench_initial
 Revises:
@@ -17,6 +17,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    """创建偏好、记忆与文件元数据三张表及其查询索引。"""
+    # 偏好表：联合主键 (org_id, user_id)，按组织隔离
     op.create_table(
         "wb_user_preferences",
         sa.Column("org_id", sa.String(length=128), nullable=False),
@@ -26,6 +28,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("org_id", "user_id"),
     )
 
+    # 分层记忆表：scope=user/agent，deleted_at 记录软删时间
     op.create_table(
         "wb_memory_entries",
         sa.Column("id", sa.String(length=64), nullable=False),
@@ -51,6 +54,7 @@ def upgrade() -> None:
         ["org_id", "owner_id", "scope", "agent_id", "status"],
     )
 
+    # 文件元数据表：字节内容由 FileStore 保存，这里仅存 object_key 等元信息
     op.create_table(
         "wb_file_records",
         sa.Column("id", sa.String(length=64), nullable=False),
@@ -76,6 +80,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """按依赖逆序回滚三张表及索引。"""
     op.drop_index("ix_wb_files_owner_status", table_name="wb_file_records")
     op.drop_index("ix_wb_file_records_owner_id", table_name="wb_file_records")
     op.drop_index("ix_wb_file_records_org_id", table_name="wb_file_records")
