@@ -11,6 +11,7 @@ from .auth import auth_router
 from .files import files_router
 from .memory import memory_router
 from .messages import messages_router
+from .rag import rag_router
 
 workbench_router = APIRouter(prefix=API_PREFIX, tags=["workbench"])
 workbench_router.include_router(auth_router)
@@ -18,6 +19,7 @@ workbench_router.include_router(memory_router)
 workbench_router.include_router(files_router)
 workbench_router.include_router(messages_router)
 workbench_router.include_router(api_catalog_router)
+workbench_router.include_router(rag_router)
 include_upstream_routes(workbench_router)
 
 
@@ -46,5 +48,12 @@ async def workbench_meta() -> WorkbenchMetaResponse:
         service=SERVICE_NAME,
         api_version=API_VERSION,
         upstream_version=upstream_version(),
-        data_layout=["files", "exports", "agentscope/workspaces", "tmp"],
+        data_layout=[
+            "files",
+            "exports",
+            "agentscope/workspaces",
+            "rag/qdrant",
+            "rag/blobs",
+            "tmp",
+        ],
     )

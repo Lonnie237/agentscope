@@ -12,15 +12,15 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from agentscope.app import create_app
 from agentscope.app.message_bus import RedisMessageBus
-from agentscope.app.rag.knowledge_base_manager import CollectionPerKbManager
 from agentscope.app.storage import AsyncSQLAlchemyStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
-from agentscope.rag import ApproxTokenChunker, QdrantStore
 from agentscope_workbench.config import (
     get_agentscope_database_url,
     get_workbench_paths,
 )
 from agentscope_workbench.db.migrate import upgrade_head
+from agentscope_workbench.rag.policy import WorkbenchResourceAccessPolicy
+from agentscope_workbench.rag.wiring import build_rag_runtime
 
 paths = get_workbench_paths().ensure()
 upgrade_head()
@@ -37,12 +37,8 @@ app = create_app(
     storage=storage,
     message_bus=RedisMessageBus(host=redis_host, port=redis_port, db=redis_db),
     workspace_manager=LocalWorkspaceManager(str(paths.agentscope_workspaces)),
-    knowledge_base_manager=CollectionPerKbManager(
-        storage=storage,
-        vector_store=QdrantStore(location=":memory:"),
-    ),
-    knowledge_chunkers=[ApproxTokenChunker],
-    enable_index_worker=False,
+    resource_access_policy=WorkbenchResourceAccessPolicy(),
+    **build_rag_runtime(storage),
     extra_middlewares=[
         Middleware(
             CORSMiddleware,

@@ -75,6 +75,60 @@ class MemoryEntryRow(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class KnowledgeBaseMappingRow(Base):
+    """Workbench ownership mapping for an upstream knowledge base."""
+
+    __tablename__ = "wb_knowledge_bases"
+    __table_args__ = (
+        Index("ix_wb_kb_owner", "owner_id", "status"),
+        Index("ix_wb_kb_org_visibility", "org_id", "visibility", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="agentscope")
+    provider_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    org_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    owner_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, default="personal")
+    visibility: Mapped[str] = mapped_column(String(16), nullable=False, default="private")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RagDocumentMappingRow(Base):
+    """Workbench mapping for a document owned by a knowledge base."""
+
+    __tablename__ = "wb_rag_documents"
+    __table_args__ = (
+        Index("ix_wb_rag_docs_kb_status", "knowledge_base_id", "status"),
+        Index("ix_wb_rag_docs_owner", "owner_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    knowledge_base_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="agentscope")
+    provider_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    org_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    owner_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, default="personal")
+    visibility: Mapped[str] = mapped_column(String(16), nullable=False, default="private")
+    filename: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class FileRecordRow(Base):
     """Metadata for Workbench-owned files (bytes live in FileStore)."""
 

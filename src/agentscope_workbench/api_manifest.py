@@ -70,6 +70,18 @@ API_SERVICES: tuple[dict, ...] = (
         ],
     },
     {
+        "id": "workbench-rag",
+        "name": "Workbench 知识库 / RAG（provider 端口 + 归属策略）",
+        "ownership": "owned",
+        "provider": "agentscope",
+        "contract_version": "v1",
+        "status": "rag-4",
+        "endpoints": [
+            "/wb/v1/knowledge_bases/*",
+            "/wb/v1/rag/status",
+        ],
+    },
+    {
         "id": "external-services",
         "name": "OIDC / MCP / 渠道 / 语音",
         "ownership": "external",

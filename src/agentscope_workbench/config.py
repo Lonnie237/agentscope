@@ -35,6 +35,18 @@ class WorkbenchPaths:
     def tmp(self) -> Path:
         return self.root / "tmp"
 
+    @property
+    def rag(self) -> Path:
+        return self.root / "rag"
+
+    @property
+    def rag_qdrant(self) -> Path:
+        return self.rag / "qdrant"
+
+    @property
+    def rag_blobs(self) -> Path:
+        return self.rag / "blobs"
+
     def ensure(self) -> "WorkbenchPaths":
         for path in (
             self.root,
@@ -42,6 +54,9 @@ class WorkbenchPaths:
             self.exports,
             self.agentscope_workspaces,
             self.tmp,
+            self.rag,
+            self.rag_qdrant,
+            self.rag_blobs,
         ):
             path.mkdir(parents=True, exist_ok=True)
         return self
@@ -83,3 +98,62 @@ def get_agentscope_database_url() -> str:
     if configured:
         return normalize_database_url(configured)
     return get_database_url()
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+@dataclass(frozen=True)
+class RagSettings:
+    """Runtime configuration for the Workbench RAG/KB domain."""
+
+    enabled: bool
+    provider: str
+    vector_mode: str
+    qdrant_path: Path | None
+    qdrant_url: str | None
+    qdrant_api_key: str | None
+    blob_dir: Path
+    index_worker: bool
+
+
+def get_rag_settings(data_dir: str | os.PathLike[str] | None = None) -> RagSettings:
+    """Resolve RAG provider, vector store and blob persistence settings."""
+    paths = get_workbench_paths(data_dir)
+    provider = os.getenv("WORKBENCH_RAG_PROVIDER", "agentscope").strip() or "agentscope"
+    qdrant_url = os.getenv("WORKBENCH_RAG_QDRANT_URL", "").strip() or None
+    qdrant_api_key = os.getenv("WORKBENCH_RAG_QDRANT_API_KEY", "").strip() or None
+    if qdrant_url:
+        vector_mode = "remote"
+        qdrant_path = None
+    else:
+        raw_path = os.getenv("WORKBENCH_RAG_QDRANT_PATH", "").strip()
+        if raw_path == ":memory:":
+            vector_mode = "memory"
+            qdrant_path = None
+        elif raw_path:
+            vector_mode = "local"
+            qdrant_path = Path(raw_path).expanduser().resolve()
+        else:
+            vector_mode = "local"
+            qdrant_path = paths.rag_qdrant.resolve()
+    raw_blob_dir = os.getenv("WORKBENCH_RAG_BLOB_DIR", "").strip()
+    blob_dir = (
+        Path(raw_blob_dir).expanduser().resolve()
+        if raw_blob_dir
+        else paths.rag_blobs.resolve()
+    )
+    return RagSettings(
+        enabled=_env_bool("WORKBENCH_RAG_ENABLED", True),
+        provider=provider,
+        vector_mode=vector_mode,
+        qdrant_path=qdrant_path,
+        qdrant_url=qdrant_url,
+        qdrant_api_key=qdrant_api_key,
+        blob_dir=blob_dir,
+        index_worker=_env_bool("WORKBENCH_RAG_INDEX_WORKER", True),
+    )
