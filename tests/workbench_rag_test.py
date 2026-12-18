@@ -26,7 +26,9 @@ from agentscope.app.storage import AsyncSQLAlchemyStorage
 from agentscope.app.workspace_manager import LocalWorkspaceManager
 from agentscope_workbench.config import API_PREFIX, get_workbench_paths
 from agentscope_workbench.rag.policy import WorkbenchResourceAccessPolicy
+from agentscope_workbench.rag.worker import bootstrap_worker
 from agentscope_workbench.rag.wiring import build_rag_runtime
+from agentscope_workbench.repositories.rag import SqlRagMappingRepository
 from workbench_test_utils import TEST_PASSWORD, prepare_workbench_database
 
 DIMS = 32
@@ -45,6 +47,9 @@ def _embed(text: str, dims: int = DIMS) -> list[float]:
 class _EmbeddingHandler(BaseHTTPRequestHandler):
     """最小 OpenAI 兼容 /embeddings 服务，供上游 OpenAIEmbeddingModel 调用。"""
 
+    # 故障注入开关：测试可临时置 True 模拟 embedding 服务报错
+    fail = False
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
@@ -54,7 +59,19 @@ class _EmbeddingHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         length = int(self.headers.get("Content-Length", "0"))
-        body = json.loads(self.rfile.read(length) or "{}")
+        raw_body = self.rfile.read(length) or b"{}"
+        if self.fail:
+            # 返回 400 非重试错误，让文档快速进入 error 终态，便于测试 retry 恢复
+            err = json.dumps(
+                {"error": {"message": "forced embedding failure", "type": "invalid_request_error"}}
+            ).encode("utf-8")
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(err)))
+            self.end_headers()
+            self.wfile.write(err)
+            return
+        body = json.loads(raw_body or "{}")
         inputs = body.get("input") or []
         if isinstance(inputs, str):
             inputs = [inputs]
@@ -101,6 +118,8 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
         )
         self.env.start()
         self.addCleanup(self.env.stop)
+        _EmbeddingHandler.fail = False
+        self.addCleanup(setattr, _EmbeddingHandler, "fail", False)
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.server.server_close)
         self.db_url = await prepare_workbench_database(self, self.workdir)
@@ -176,7 +195,19 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
         return res.json()["knowledge_base_id"]
 
     def _wait_ready(self, client: TestClient, headers: dict[str, str], kb_id: str, doc_id: str) -> dict[str, Any]:
-        deadline = time.time() + 20
+        return self._wait_terminal(client, headers, kb_id, doc_id, ("ready",))
+
+    def _wait_terminal(
+        self,
+        client: TestClient,
+        headers: dict[str, str],
+        kb_id: str,
+        doc_id: str,
+        terminal: tuple[str, ...],
+        timeout: float = 20,
+    ) -> dict[str, Any]:
+        """轮询文档状态直到命中指定终态（ready / error）。"""
+        deadline = time.time() + timeout
         last: dict[str, Any] = {}
         while time.time() < deadline:
             res = client.get(
@@ -188,12 +219,12 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
             items = res.json()["items"]
             if items:
                 last = items[0]
-                if last["status"] == "ready":
+                if last["status"] in terminal:
                     return last
-                if last["status"] == "error":
+                if last["status"] == "error" and "error" not in terminal:
                     self.fail(f"document indexing failed: {last}")
             time.sleep(0.2)
-        self.fail(f"document did not reach ready: {last}")
+        self.fail(f"document did not reach {terminal}: {last}")
 
     def test_rag_routes_persistence_provider_and_ownership(self) -> None:
         client = self._open_app()
@@ -659,6 +690,181 @@ class WorkbenchRagTest(IsolatedAsyncioTestCase):
             ).fetchone()[0],
             0,
         )
+
+    def test_retry_chunks_fault_injection_and_reconcile(self) -> None:
+        """第 5 项：失败重试恢复、分块查询、映射写入失败回滚、对账清理孤儿映射/blob。"""
+        client = self._open_app()
+        alice = self._login(client, "alice")
+        bob = self._login(client, "bob")
+        admin = self._login(client, "admin", "Admin@123456")
+        cred = self._create_credential(client, alice)
+        kb_id = self._create_kb(client, alice, cred)
+
+        # 1) 故障注入：embedding 服务报错 → 文档进入 error；恢复后走 retry 接口重新索引
+        _EmbeddingHandler.fail = True
+        failed_upload = client.post(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/documents",
+            headers=alice,
+            files={"file": ("retry.txt", b"retry alpha recovery content", "text/plain")},
+        )
+        self.assertEqual(failed_upload.status_code, 201, failed_upload.text)
+        doc_id = failed_upload.json()["document_id"]
+        failed_status = self._wait_terminal(client, alice, kb_id, doc_id, ("error",))
+        self.assertTrue(failed_status.get("error"))
+        _EmbeddingHandler.fail = False
+        retried = client.post(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/documents/{doc_id}/retry",
+            headers=alice,
+        )
+        self.assertEqual(retried.status_code, 202, retried.text)
+        self._wait_ready(client, alice, kb_id, doc_id)
+        chunks = client.get(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/documents/{doc_id}/chunks",
+            headers=alice,
+        )
+        self.assertEqual(chunks.status_code, 200, chunks.text)
+        self.assertGreaterEqual(chunks.json()["total"], 1)
+        self.assertIn("recovery", json.dumps(chunks.json(), ensure_ascii=False))
+
+        # 2) 故障注入：文档映射写入失败时应回滚上游文档，不残留 blob 与映射
+        blob_dir = Path(client.get(f"{API_PREFIX}/rag/status", headers=alice).json()["blob_dir"])
+        blobs_before = sorted(path for path in blob_dir.rglob("*") if path.is_file())
+        with patch.object(
+            SqlRagMappingRepository,
+            "upsert_doc",
+            side_effect=RuntimeError("forced mapping failure"),
+        ):
+            with self.assertRaises(RuntimeError):
+                client.post(
+                    f"{API_PREFIX}/knowledge_bases/{kb_id}/documents",
+                    headers=alice,
+                    files={"file": ("boom.txt", b"should be rolled back", "text/plain")},
+                )
+        blobs_after = sorted(path for path in blob_dir.rglob("*") if path.is_file())
+        self.assertEqual(blobs_after, blobs_before)
+        docs = client.get(f"{API_PREFIX}/knowledge_bases/{kb_id}/documents", headers=alice)
+        self.assertEqual(docs.status_code, 200, docs.text)
+        self.assertEqual([item["filename"] for item in docs.json()["documents"]], ["retry.txt"])
+
+        # 3) 对账：清理失效映射、补建缺失映射、清理孤儿 blob，且管理员专属
+        db = sqlite3.connect(Path(self.workdir) / "workbench.db")
+        self.addCleanup(db.close)
+        now = "2026-12-18 00:00:00"
+        db.execute(
+            "insert into wb_knowledge_bases "
+            "(id, provider, provider_ref, org_id, owner_id, scope, visibility, status, created_at, updated_at) "
+            "values (?,?,?,?,?,?,?,?,?,?)",
+            ("kb-orphan", "agentscope", "kb-orphan", "org-finance", "alice", "personal", "private", "active", now, now),
+        )
+        db.execute(
+            "insert into wb_rag_documents "
+            "(id, knowledge_base_id, provider, provider_ref, org_id, owner_id, scope, visibility, filename, status, created_at, updated_at) "
+            "values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("doc-orphan", kb_id, "agentscope", "doc-orphan", "org-finance", "alice", "personal", "private", "orphan.txt", "active", now, now),
+        )
+        # 模拟映射缺失：删除真实文档的 Workbench 映射，等待对账补回
+        db.execute("delete from wb_rag_documents where id=?", (doc_id,))
+        db.commit()
+        orphan_blob = blob_dir / "orphan.bin"
+        orphan_blob.write_bytes(b"orphan-blob")
+
+        self.assertEqual(
+            client.post(f"{API_PREFIX}/admin/rag/reconcile", headers=bob).status_code,
+            403,
+        )
+        reconciled = client.post(f"{API_PREFIX}/admin/rag/reconcile", headers=admin)
+        self.assertEqual(reconciled.status_code, 200, reconciled.text)
+        report = reconciled.json()
+        self.assertEqual(report["removed_kb_mappings"], 1)
+        self.assertEqual(report["removed_doc_mappings"], 1)
+        self.assertEqual(report["restored_doc_mappings"], 1)
+        self.assertEqual(report["removed_orphan_blobs"], 1)
+        self.assertEqual(report["dangling_blob_refs"], 0)
+        self.assertGreaterEqual(report["checked_knowledge_bases"], 1)
+        self.assertGreaterEqual(report["checked_documents"], 1)
+        self.assertFalse(orphan_blob.exists())
+        self.assertIsNone(
+            db.execute("select 1 from wb_knowledge_bases where id='kb-orphan'").fetchone()
+        )
+        self.assertIsNone(
+            db.execute("select 1 from wb_rag_documents where id='doc-orphan'").fetchone()
+        )
+        self.assertIsNotNone(
+            db.execute("select 1 from wb_rag_documents where id=?", (doc_id,)).fetchone()
+        )
+        # 幂等性：再次对账无新修复/清理
+        again = client.post(f"{API_PREFIX}/admin/rag/reconcile", headers=admin)
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(
+            (again.json()["removed_kb_mappings"], again.json()["removed_doc_mappings"]),
+            (0, 0),
+        )
+        self.assertEqual(
+            (again.json()["restored_kb_mappings"], again.json()["restored_doc_mappings"]),
+            (0, 0),
+        )
+        self.assertEqual(again.json()["removed_orphan_blobs"], 0)
+        # 模拟 KB 映射缺失：上游真实 KB 存在但 Workbench 映射被删 → 对账补建默认个人私有映射
+        kb2_id = self._create_kb(client, alice, cred, name="待恢复映射库")
+        db.execute("delete from wb_knowledge_bases where id=?", (kb2_id,))
+        db.commit()
+        restored_kb = client.post(f"{API_PREFIX}/admin/rag/reconcile", headers=admin)
+        self.assertEqual(restored_kb.status_code, 200, restored_kb.text)
+        self.assertEqual(restored_kb.json()["restored_kb_mappings"], 1)
+        self.assertIsNotNone(
+            db.execute("select 1 from wb_knowledge_bases where id=?", (kb2_id,)).fetchone()
+        )
+        # 清理后正常检索仍可用
+        search = client.post(
+            f"{API_PREFIX}/knowledge_bases/{kb_id}/search",
+            headers=alice,
+            json={"query": "alpha", "top_k": 5},
+        )
+        self.assertEqual(search.status_code, 200, search.text)
+        self.assertGreaterEqual(search.json()["total"], 1)
+
+    def test_dedicated_worker_settings_and_bootstrap(self) -> None:
+        """第 5 项：关闭内嵌 worker 后上传保持 pending；独立 worker bootstrap 复用同一套后端配置。"""
+        with patch.dict("os.environ", {"WORKBENCH_RAG_INDEX_WORKER": "0"}):
+            client = self._open_app()
+            alice = self._login(client, "alice")
+            cred = self._create_credential(client, alice)
+            kb_id = self._create_kb(client, alice, cred)
+            status = client.get(f"{API_PREFIX}/rag/status", headers=alice)
+            self.assertEqual(status.status_code, 200, status.text)
+            self.assertFalse(status.json()["index_worker"])
+            upload = client.post(
+                f"{API_PREFIX}/knowledge_bases/{kb_id}/documents",
+                headers=alice,
+                files={"file": ("pending.txt", b"waiting for dedicated worker", "text/plain")},
+            )
+            self.assertEqual(upload.status_code, 201, upload.text)
+            doc_id = upload.json()["document_id"]
+            # 内嵌 worker 已关闭时，没有消费者，文档应保持 pending
+            time.sleep(1.0)
+            pending = client.get(
+                f"{API_PREFIX}/knowledge_bases/{kb_id}/documents/status",
+                headers=alice,
+                params={"ids": doc_id},
+            )
+            self.assertEqual(pending.status_code, 200, pending.text)
+            self.assertEqual(pending.json()["items"][0]["status"], "pending")
+
+            # 独立 worker 装配器应返回完整的运行依赖（不启动消费循环）
+            boot = bootstrap_worker()
+            self.assertEqual(
+                set(boot),
+                {
+                    "storage",
+                    "message_bus",
+                    "blob_store",
+                    "knowledge_base_manager",
+                    "parsers",
+                    "chunkers",
+                },
+            )
+            self.assertIsNotNone(boot["knowledge_base_manager"])
+            self.assertIsNotNone(boot["blob_store"])
 
     def test_document_delete_cleans_mapping_and_blob(self) -> None:
         """删除单个文档时同步清理文档映射与对应 blob 文件。"""

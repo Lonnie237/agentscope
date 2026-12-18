@@ -83,6 +83,7 @@ API_SERVICES: tuple[dict, ...] = (
             "/wb/v1/knowledge_bases/{id}/shares",
             "/wb/v1/admin/knowledge-bases/{id}/publish",
             "/wb/v1/admin/knowledge-bases/{id}/unpublish",
+            "/wb/v1/admin/rag/reconcile",
             "/wb/v1/rag/status",
         ],
     },

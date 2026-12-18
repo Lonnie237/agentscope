@@ -126,6 +126,12 @@ class SqlRagMappingRepository:
             row = await session.get(KnowledgeBaseMappingRow, kb_id)
             return _kb_dict(row) if row is not None else None
 
+    async def list_all_kbs(self) -> list[dict[str, Any]]:
+        """列出全部知识库归属映射（对账/清理任务使用）。"""
+        async with self._session_factory() as session:
+            rows = (await session.scalars(select(KnowledgeBaseMappingRow))).all()
+            return [_kb_dict(row) for row in rows]
+
     async def list_org_shared(
         self,
         org_id: str,
@@ -229,6 +235,12 @@ class SqlRagMappingRepository:
         )
         async with self._session_factory() as session:
             rows = (await session.scalars(stmt)).all()
+            return [_doc_dict(row) for row in rows]
+
+    async def list_all_docs(self) -> list[dict[str, Any]]:
+        """列出全部文档归属映射（对账/清理任务使用）。"""
+        async with self._session_factory() as session:
+            rows = (await session.scalars(select(RagDocumentMappingRow))).all()
             return [_doc_dict(row) for row in rows]
 
     async def update_docs_access(

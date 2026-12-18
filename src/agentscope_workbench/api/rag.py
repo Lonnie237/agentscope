@@ -46,6 +46,7 @@ from agentscope.app.deps import get_current_user_id, get_download_secret
 from ..config import get_rag_settings
 from ..db.runtime import get_workbench_db
 from ..rag.agentscope_provider import AgentScopeRagProvider
+from ..rag.maintenance import RagReconciliationService
 from ..repositories.rag import SqlRagMappingRepository, SqlRagShareRepository
 from ..repositories.sql import SqlUserRepository
 from ..security import DEFAULT_ORG_ID, identity_from_headers, verify_token
@@ -158,6 +159,19 @@ class AdminKnowledgeBaseAccessResponse(BaseModel):
     owner_id: str
     scope: str
     visibility: str
+
+
+class RagReconcileResponse(BaseModel):
+    """管理员对账/清理结果：修复的映射数量与清理的孤儿 blob 数量。"""
+
+    removed_kb_mappings: int = 0
+    removed_doc_mappings: int = 0
+    restored_kb_mappings: int = 0
+    restored_doc_mappings: int = 0
+    removed_orphan_blobs: int = 0
+    dangling_blob_refs: int = 0
+    checked_knowledge_bases: int = 0
+    checked_documents: int = 0
 
 
 async def _is_admin(db, user_id: str) -> bool:
@@ -728,6 +742,32 @@ async def admin_publish_knowledge_base(
         scope=updated["scope"],
         visibility=updated["visibility"],
     )
+
+
+@rag_router.post(
+    "/admin/rag/reconcile",
+    response_model=RagReconcileResponse,
+    summary="管理员对账 RAG 映射与孤儿 blob",
+)
+async def admin_reconcile_rag(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+    db=Depends(get_workbench_db),
+) -> RagReconcileResponse:
+    """修复失效/缺失的 KB 与文档映射，清理未被引用的本地 blob 文件。
+
+    仅管理员可调用；不处理非 local:// 对象存储与孤立向量集合。
+    """
+    await _require_admin(db, user_id)
+    storage = getattr(request.app.state, "storage", None)
+    blob_store = getattr(request.app.state, "blob_store", None)
+    if storage is None or blob_store is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="rag_unavailable",
+        )
+    report = await RagReconciliationService(db, storage, blob_store).reconcile()
+    return RagReconcileResponse.model_validate(report)
 
 
 @rag_router.post(

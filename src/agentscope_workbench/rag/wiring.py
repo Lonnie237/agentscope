@@ -2,9 +2,12 @@
 """根据配置组装上游知识库管理器、向量库、blob 存储与索引 worker。"""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from ..config import get_rag_settings
+
+logger = logging.getLogger(__name__)
 
 
 def build_rag_runtime(storage: Any, data_dir: str | None = None) -> dict[str, Any]:
@@ -45,6 +48,14 @@ def build_rag_runtime(storage: Any, data_dir: str | None = None) -> dict[str, An
         vector_store = QdrantStore(path=str(settings.qdrant_path))
 
     settings.blob_dir.mkdir(parents=True, exist_ok=True)
+    if not settings.index_worker and settings.vector_mode == "local":
+        # 本地 Qdrant 目录由 portalocker 独占加锁：API 与独立 worker 不能同时打开同一路径。
+        # 多实例/独立 worker 部署应配置 WORKBENCH_RAG_QDRANT_URL 使用远程 Qdrant。
+        logger.warning(
+            "WORKBENCH_RAG_INDEX_WORKER=0 且 Qdrant 为本地目录模式：本地目录带独占锁，"
+            "API 与独立 worker 进程无法同时访问；请设置 WORKBENCH_RAG_QDRANT_URL 使用远程 Qdrant，"
+            "或仅在单进程内嵌 worker 模式运行。",
+        )
     return {
         # 每个知识库对应一个向量集合，名称由上游分配
         "knowledge_base_manager": CollectionPerKbManager(
